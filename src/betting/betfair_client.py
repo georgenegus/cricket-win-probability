@@ -134,7 +134,7 @@ class BetfairClient:
         catalogues = self.trading.betting.list_market_catalogue(
             filter=m_filter,
             max_results=5,
-            market_projection=["RUNNER_METADATA", "EVENT", "COMPETITION"],
+            market_projection=["RUNNER_METADATA", "EVENT", "COMPETITION", "MARKET_START_TIME"],
         )
 
         if not catalogues:
@@ -194,11 +194,17 @@ class BetfairClient:
                 }
             )
 
+        start = getattr(cat, "market_start_time", None)
+        if start is not None and getattr(start, "tzinfo", None) is None:
+            start = start.replace(tzinfo=timezone.utc)  # betfairlightweight returns naive UTC
         return {
             "market_id": str(market_id),
             "market_name": str(cat.market_name),
             "competition_name": str(comp_name),
             "venue": str(venue_name or "N/A"),
+            "market_start_time": start.isoformat() if start is not None else None,
+            "inplay": bool(getattr(book, "inplay", False)),
+            "status": str(getattr(book, "status", "") or ""),
             "total_matched": float(getattr(book, "total_matched", 0.0)),
             "runners": runners_data,
         }

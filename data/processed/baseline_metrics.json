@@ -18,6 +18,17 @@
         "middle": 16.6335,
         "powerplay": 24.4027
       }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.202253,
+      "sample_size": 1237601,
+      "matches": 10000,
+      "per_phase_brier": {
+        "death": 0.187115,
+        "middle": 0.19765,
+        "powerplay": 0.220523,
+        "start": 0.234918
+      }
     }
   },
   "od": {
@@ -38,6 +49,17 @@
         "death": 12.7864,
         "middle": 31.001,
         "powerplay": 46.4628
+      }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.202229,
+      "sample_size": 1015674,
+      "matches": 3440,
+      "per_phase_brier": {
+        "death": 0.194421,
+        "middle": 0.197967,
+        "powerplay": 0.220711,
+        "start": 0.229053
       }
     }
   },
@@ -60,6 +82,17 @@
         "middle": 20.5789,
         "powerplay": 26.7797
       }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.239555,
+      "sample_size": 15979,
+      "matches": 153,
+      "per_phase_brier": {
+        "death": 0.223314,
+        "middle": 0.240581,
+        "powerplay": 0.253552,
+        "start": 0.248694
+      }
     }
   },
   "t20w": {
@@ -80,6 +113,17 @@
         "death": 6.7192,
         "middle": 14.0839,
         "powerplay": 22.958
+      }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.174074,
+      "sample_size": 374117,
+      "matches": 2962,
+      "per_phase_brier": {
+        "death": 0.159298,
+        "middle": 0.168089,
+        "powerplay": 0.193553,
+        "start": 0.218769
       }
     }
   },
@@ -102,6 +146,17 @@
         "middle": 30.7941,
         "powerplay": 43.9616
       }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.177751,
+      "sample_size": 239388,
+      "matches": 809,
+      "per_phase_brier": {
+        "death": 0.168481,
+        "middle": 0.175529,
+        "powerplay": 0.191231,
+        "start": 0.201942
+      }
     }
   },
   "hndw": {
@@ -122,6 +177,17 @@
         "death": 11.0261,
         "middle": 16.4379,
         "powerplay": 20.0455
+      }
+    },
+    "first_innings_win": {
+      "overall_brier": 0.232024,
+      "sample_size": 15854,
+      "matches": 152,
+      "per_phase_brier": {
+        "death": 0.215224,
+        "middle": 0.229067,
+        "powerplay": 0.253748,
+        "start": 0.243743
       }
     }
   },

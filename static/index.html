@@ -97,6 +97,21 @@
                     <div id="live-winsplit"></div>
                     <div id="live-wp-source" class="u-text-muted u-text-xs u-mt-8"></div>
 
+                    <!-- Pre-game odds over the 48h before the start: Betfair (solid) vs this
+                         model (dashed), per side. Data from scripts/run_odds_recorder.py via
+                         /api/odds/history (pre_game_odds_tracking_plan.md Phase 5). -->
+                    <div id="live-odds-card" class="live-odds-card" style="display:none;">
+                        <div class="live-odds-head">
+                            <h4 class="mc-hist-title">Pre-game odds — 48h before start</h4>
+                            <span id="live-odds-sub" class="u-text-muted u-text-xs"></span>
+                        </div>
+                        <div id="live-odds-summary"></div>
+                        <div class="live-odds-chart-wrap" id="live-odds-chart-wrap">
+                            <canvas id="live-odds-chart" role="img" aria-label="Decimal odds for each side over the 48 hours before the start, Betfair versus model"></canvas>
+                        </div>
+                        <div id="live-odds-note" class="u-text-muted u-text-xs u-mt-8"></div>
+                    </div>
+
                     <!-- Lineups & Elo preview: shown as soon as a match is selected (from
                          /api/live/squads), before the user commits to running the full Monte
                          Carlo simulation -- includes a warning banner when a side's live XI
@@ -690,6 +705,8 @@
                 <div class="mc-subtabs explorer-mode-tabs" id="explorer-mode-tabs">
                     <button type="button" class="mc-subtab active" data-expl-mode="bbb">Ball-by-Ball Data</button>
                     <button type="button" class="mc-subtab" data-expl-mode="lineups">Lineups &amp; Elo</button>
+                    <button type="button" class="mc-subtab" data-expl-mode="wpa">Batter Impact</button>
+                    <button type="button" class="mc-subtab" data-expl-mode="odds">Betfair Odds</button>
                     <button type="button" class="mc-subtab" data-expl-mode="mc">Monte Carlo Sim</button>
                 </div>
 
@@ -790,7 +807,82 @@
                     </div>
                 </div><!-- /#explorer-lineups -->
 
+                <!-- Batter Impact sub-panel: Win Probability Added per chasing batter. Per-match
+                     rows ride on the /api/match payload (batter_wpa); the all-time table reads
+                     scripts/build_batter_wpa.py's precompute via /api/wpa/leaderboard. -->
+                <div id="explorer-wpa" style="display:none;">
+                    <div class="wpa-metric-bar">
+                        <div class="mc-subtabs" id="wpa-metric-tabs">
+                            <button type="button" class="mc-subtab active" data-wpa-metric="wpa">Raw WPA: who won it</button>
+                            <button type="button" class="mc-subtab" data-wpa-metric="wpa_li">Leverage-adjusted: who batted best</button>
+                        </div>
+                        <span class="info-tip" tabindex="0" aria-label="Raw WPA credits each chase ball's change in win probability to the striker, so it rewards being at the crease when the game was decided. Leverage-adjusted divides each ball's swing by that ball's leverage: how much the possible outcomes from that state could have moved the game, relative to an average chase ball (1.0×). A boundary at 12-off-6 counts for less, building the platform early counts for more. Measures who batted best for the situation, and does not add up to the result.">ⓘ<span class="info-tip-bubble" aria-hidden="true">Raw WPA credits each chase ball's change in win probability to the striker, so it rewards being at the crease when the game was decided. Leverage-adjusted divides each ball's swing by that ball's leverage: how much the possible outcomes from that state could have moved the game, relative to an average chase ball (1.0×). A boundary at 12-off-6 counts for less, building the platform early counts for more. Measures who batted best for the situation, and does not add up to the result.</span></span>
+                    </div>
+                    <div class="grid-container grid-container-equal">
+                        <div class="glass-card">
+                            <div class="card-header">
+                                <h2>This Match — Win Probability Added<span class="info-tip" tabindex="0" aria-label="Each chase delivery's change in the chasing side's win probability is credited to the striker. Wides go to Extras. Batters plus Extras add up to the result minus the start-of-chase probability. Chase only: the model has no first-innings win probability.">ⓘ<span class="info-tip-bubble" aria-hidden="true">Each chase delivery's change in the chasing side's win probability is credited to the striker. Wides go to Extras. Batters plus Extras add up to the result minus the start-of-chase probability. Chase only: the model has no first-innings win probability.</span></span></h2>
+                                <p id="wpa-match-subtitle">Chasing batters, in batting order</p>
+                            </div>
+                            <div id="wpa-match-empty" style="text-align:center; padding:30px; color:var(--text-secondary);">
+                                Select a match above to see each chasing batter's impact.
+                            </div>
+                            <div class="leaderboard-list" id="wpa-match-list"></div>
+                        </div>
+                        <div class="glass-card">
+                            <div class="card-header">
+                                <h2>All-Time Top 10</h2>
+                                <p id="wpa-lb-subtitle">Chasing batters ranked by Win Probability Added</p>
+                            </div>
+                            <div class="wpa-lb-filters">
+                                <div class="form-group"><label for="wpa-lb-format">Format</label>
+                                    <select id="wpa-lb-format">
+                                        <option value="t20">T20</option><option value="od">ODI</option>
+                                        <option value="hnd">The Hundred</option>
+                                        <option value="t20w">T20 (Women)</option>
+                                        <option value="odw">ODI (Women)</option>
+                                        <option value="hndw">The Hundred (Women)</option>
+                                    </select></div>
+                                <div class="form-group"><label for="wpa-lb-competition">Competition</label>
+                                    <select id="wpa-lb-competition"><option value="all">All competitions</option></select></div>
+                                <div class="form-group"><label for="wpa-lb-year">Year</label>
+                                    <select id="wpa-lb-year"><option value="all">All years</option></select></div>
+                            </div>
+                            <div class="mc-subtabs" id="wpa-lb-tabs">
+                                <button type="button" class="mc-subtab active" data-wpa-mode="innings">Single Innings</button>
+                                <button type="button" class="mc-subtab" data-wpa-mode="career">Career Total</button>
+                            </div>
+                            <div class="leaderboard-list" id="wpa-lb-list"></div>
+                        </div>
+                    </div>
+                </div><!-- /#explorer-wpa -->
+
                 <!-- Monte Carlo sub-panel (moved in from its own tab) -->
+                <div id="explorer-odds" style="display:none;">
+                    <div class="glass-card">
+                        <div class="card-header">
+                            <h2>Betfair Exchange odds</h2>
+                            <p id="odds-status">Select a match to see how the market priced it.</p>
+                        </div>
+                        <div class="bet-kpi-grid" id="odds-kpis"></div>
+                        <p class="u-text-muted u-text-xs u-mt-12" id="odds-source"></p>
+                    </div>
+                    <div class="glass-card u-mt-20">
+                        <div class="card-header">
+                            <h2>Before the start</h2>
+                            <p id="odds-pre-desc">The chasing side's implied chance of winning, from the first trade to the start.</p>
+                        </div>
+                        <div class="chart-wrapper"><canvas id="odds-pre-chart"></canvas></div>
+                    </div>
+                    <div class="glass-card u-mt-20">
+                        <div class="card-header">
+                            <h2>In play: market vs model</h2>
+                            <p>The market line is the chasing side's implied chance through the match. The model line covers the chase, placed on the clock from the innings lengths and a typical interval: Cricsheet has no ball timestamps, so its timing is approximate.</p>
+                        </div>
+                        <div class="chart-wrapper"><canvas id="odds-inplay-chart"></canvas></div>
+                    </div>
+                </div>
+
                 <div id="explorer-mc" style="display:none;">
                 <div class="glass-card">
                     <div class="card-header"><h2>Monte Carlo Match Simulator</h2>
@@ -1003,13 +1095,93 @@
 
                 <!-- DASHBOARD (read-only ledger) -->
                 <div id="betting-dashboard">
-                    <div class="bet-kpi-grid">
+                    <!-- Eligible fixtures within 24h of start (team-news betting: one decision when both XIs are announced) -->
+                    <div class="glass-card bet-upcoming-card">
+                        <div class="card-header">
+                            <h2>Upcoming eligible fixtures <span class="bet-upcoming-count" id="bet-upcoming-count"></span></h2>
+                            <p>Test-nation internationals and the IPL, WPL, BBL, WBBL, PSL, SA20, CPL, WCPL, MLC and The Hundred, starting in the next 24 hours. Each gets one decision <strong>the moment both XIs are announced</strong> (usually at the toss), priced with those XIs, and is bet only if the edge is 3–10%. XIs are checked every 15 seconds in the last 45 minutes. Prices are the latest Betfair snapshot; the model price here is team-Elo only (the XI-aware price is made at decision time).</p>
+                        </div>
+                        <div class="bet-table-wrap">
+                            <table class="bet-table">
+                                <thead>
+                                    <tr>
+                                        <th>Starts</th><th>Match</th><th>Competition</th><th>Book</th>
+                                        <th class="num">Odds</th><th class="num">Market</th><th class="num">Model</th>
+                                        <th class="num">Pred. XI<span class="info-tip" tabindex="0" aria-label="Model price using each side's predicted XI: the announced squad ranked by recent selection, or recent selection alone before the squad is out. In the backtest it named about 9 of the 11 correctly in T20 and 8.7 in ODIs.">ⓘ<span class="info-tip-bubble" aria-hidden="true">Model price using each side's predicted XI: the announced squad ranked by recent selection, or recent selection alone before the squad is out. In the backtest it named about 9 of the 11 correctly in T20 and 8.7 in ODIs.</span></span></th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="bet-upcoming-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Betting test periods: one P&L record per model / staking configuration -->
+                    <div class="glass-card bet-period-card u-mt-20">
+                        <div class="bet-period-bar">
+                            <div class="form-group bet-period-select">
+                                <label for="bet-period-select">Betting period<span class="info-tip" tabindex="0" aria-label="Each period is one paper-trading test under a fixed model and staking setup. Start a new period after significant model changes; earlier periods stay archived and viewable here.">ⓘ<span class="info-tip-bubble" aria-hidden="true">Each period is one paper-trading test under a fixed model and staking setup. Start a new period after significant model changes; earlier periods stay archived and viewable here.</span></span></label>
+                                <select id="bet-period-select" aria-describedby="bet-period-meta"></select>
+                            </div>
+                            <div class="mc-subtabs bet-book-tabs" id="bet-book-tabs" role="group" aria-label="Book">
+                                <button type="button" class="mc-subtab active" data-book="" aria-pressed="true">Combined</button>
+                                <button type="button" class="mc-subtab" data-book="men" aria-pressed="false">Men's</button>
+                                <button type="button" class="mc-subtab" data-book="women" aria-pressed="false">Women's</button>
+                                <button type="button" class="mc-subtab" data-book="inplay" aria-pressed="false" title="In-play blend paper book: men's T20 chases, separate £1,000 ledger">In-play</button>
+                            </div>
+                            <button type="button" class="glow-btn btn-alt" id="bet-period-new-btn" aria-expanded="false" aria-controls="bet-period-form">Start new period</button>
+                        </div>
+                        <p id="bet-period-meta" class="u-text-secondary u-text-sm bet-period-meta"></p>
+
+                        <form id="bet-period-form" class="predict-form u-mt-12" style="display:none;">
+                            <p class="u-text-secondary u-text-sm">Closes and archives the active period, then starts an empty ledger. Refused while any bet is still pending.</p>
+                            <div class="form-row-2">
+                                <div class="form-group">
+                                    <label for="bet-period-name">New period name</label>
+                                    <input type="text" id="bet-period-name" maxlength="80" required placeholder="e.g. Period 3 — retrained t20 model">
+                                </div>
+                                <div class="form-group">
+                                    <label for="bet-period-bankroll">Starting bankroll (£)</label>
+                                    <input type="number" id="bet-period-bankroll" value="1000" min="1" step="1">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="bet-period-notes">What changed</label>
+                                <input type="text" id="bet-period-notes" maxlength="400" placeholder="Model / staking changes this period is testing">
+                            </div>
+                            <div class="bet-period-actions">
+                                <button type="submit" class="glow-btn" id="bet-period-submit">Archive current &amp; start</button>
+                                <button type="button" class="glow-btn btn-alt" id="bet-period-cancel">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="bet-kpi-grid u-mt-20">
                         <div class="metric-card"><span class="metric-title">Bankroll</span><span class="metric-value" id="bet-kpi-bankroll">--</span></div>
                         <div class="metric-card"><span class="metric-title">Total P&amp;L</span><span class="metric-value" id="bet-kpi-pnl">--</span></div>
                         <div class="metric-card"><span class="metric-title">ROI</span><span class="metric-value" id="bet-kpi-roi">--</span></div>
                         <div class="metric-card"><span class="metric-title">Win Rate</span><span class="metric-value" id="bet-kpi-winrate">--</span></div>
                         <div class="metric-card"><span class="metric-title">Record (W-L-P)</span><span class="metric-value" id="bet-kpi-record">--</span></div>
                         <div class="metric-card"><span class="metric-title">Avg Edge<span class="info-tip" tabindex="0" aria-label="Average model edge over the fair market price across all logged bets — the core value signal the scanner bets on.">ⓘ<span class="info-tip-bubble" aria-hidden="true">Average model edge over the fair market price across all logged bets — the value signal the scanner bets on.</span></span></span><span class="metric-value" id="bet-kpi-edge">--</span></div>
+                    </div>
+
+                    <div class="glass-card u-mt-20">
+                        <div class="card-header">
+                            <h2>By model</h2>
+                            <p>Settled bets per format. Brier score (lower is better) of the model's and the market's probabilities on the same bets: the model is adding value only where its Brier beats the market's.</p>
+                        </div>
+                        <div class="bet-table-wrap">
+                            <table class="bet-table">
+                                <thead>
+                                    <tr>
+                                        <th>Model</th><th>Book</th><th class="num">Bets</th><th class="num">W–L</th>
+                                        <th class="num">Staked</th><th class="num">P&amp;L</th><th class="num">ROI</th>
+                                        <th class="num">Brier (model)</th><th class="num">Brier (market)</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="bet-format-body"></tbody>
+                            </table>
+                        </div>
                     </div>
 
                     <div class="glass-card u-mt-20">
@@ -1046,16 +1218,20 @@
                     <div class="glass-card">
                         <div class="card-header">
                             <h2>Pre-Match Value Scanner</h2>
-                            <p>Scans upcoming Betfair cricket markets, compares your model's win probability against the fair market price, and logs value bets in <strong>paper mode</strong>. This calls the live Betfair API and can take several seconds.</p>
+                            <p><strong>Preview only: nothing is logged.</strong> Prices every upcoming Betfair cricket market from team Elo and venue so you can see what's coming. Paper bets are placed automatically, only on eligible fixtures, the moment both XIs are announced. This calls the live Betfair API and can take several seconds.</p>
                         </div>
                         <form id="betting-scan-form" class="predict-form">
                             <div class="form-row-2">
                                 <div class="form-group">
                                     <label for="scan-format">Format</label>
                                     <select id="scan-format">
-                                        <option value="both" selected>Both (T20 &amp; ODI)</option>
+                                        <option value="both" selected>All formats</option>
                                         <option value="t20">T20</option>
                                         <option value="od">ODI</option>
+                                        <option value="hnd">Hundred</option>
+                                        <option value="t20w">Women's T20</option>
+                                        <option value="odw">Women's ODI</option>
+                                        <option value="hndw">Women's Hundred</option>
                                     </select>
                                 </div>
                                 <div class="form-group">
@@ -1073,11 +1249,8 @@
                                     <input type="number" id="scan-kelly" value="0.25" min="0.05" max="1" step="0.05">
                                 </div>
                             </div>
-                            <div class="form-group">
-                                <label for="scan-bankroll">Bankroll (£)</label>
-                                <input type="number" id="scan-bankroll" value="1000" min="1">
-                            </div>
-                            <button type="submit" class="glow-btn" id="betting-scan-btn">Scan Now (paper)</button>
+                            <p class="u-text-secondary u-text-sm">Real bets use the same 3–10% edge window, staking quarter-Kelly of the bet's own book (men's or women's) at its <strong>current bankroll</strong>. Edges above <strong>10%</strong> are rejected as likely model error.</p>
+                            <button type="submit" class="glow-btn" id="betting-scan-btn">Preview Scan</button>
                         </form>
 
                         <div id="betting-scan-loading" style="display:none;">
@@ -1098,7 +1271,7 @@
                                 <table class="bet-table">
                                     <thead>
                                         <tr>
-                                            <th>Match</th><th>Fmt</th>
+                                            <th>Match</th><th>Fmt</th><th>Eligible</th>
                                             <th class="num">Model</th><th class="num">Fair</th><th class="num">Edge</th>
                                             <th class="num">Odds</th><th>Recommended Action</th>
                                         </tr>

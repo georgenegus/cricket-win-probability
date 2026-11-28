@@ -145,7 +145,7 @@ class SignalGenerator:
 
         edge = round(model_prob - fair_prob, 4)
 
-        # 3. Apply Filters: Uncertainty -> Liquidity -> Minimum Edge
+        # 3. Apply Filters: Uncertainty -> Liquidity -> Maximum Edge -> Minimum Edge
         liquidity_val = available_liquidity if available_liquidity is not None else 1000.0
 
         if std_dev > self.max_std_dev:
@@ -157,6 +157,11 @@ class SignalGenerator:
             signal_type = SignalType.SKIP
             skip_reason = f"Low market liquidity (£{liquidity_val:.1f} < £{self.min_liquidity:.1f})"
             confidence = "none"
+            stake_pct = 0.0
+        elif self.detector.edge_exceeds_cap(edge):
+            signal_type = SignalType.SKIP
+            skip_reason = f"Claimed edge ({edge:.1%}) above {self.detector.max_edge:.0%} cap -- likely model error"
+            confidence = "rejected"
             stake_pct = 0.0
         elif edge >= self.min_edge:
             signal_type = SignalType.BET

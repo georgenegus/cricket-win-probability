@@ -25,6 +25,11 @@ class XGBWinProbabilityModel:
         "batting_team_phase_elo", "elo_diff", "phase_elo_diff", "batter_elo",
         "batting_squad_elo", "batting_duo_elo_avg",
     })
+    # Subclass hook (first_innings_win_predictor_plan.md Phase 2): keep this model's own
+    # monotone constraints when pooling instead of dropping them. False here, so the chase
+    # model's pooled fits (hnd, hndw) stay byte-identical.
+    KEEP_MONOTONE_WHEN_POOLED = False
+
     MONOTONE_NEGATIVE_FEATURES = frozenset({
         "runs_remaining", "required_run_rate", "pressure_index", "wickets_lost",
         "bowling_team_elo", "bowling_team_phase_elo", "bowler_elo", "bowling_squad_elo",
@@ -536,6 +541,12 @@ class XGBWinProbabilityModel:
         assert len(signs) == len(columns)
         return signs
 
+    def _pool_hyperparams(self):
+        """Object whose XGBoost hyperparameters a POOLED fit uses (see fit()). The chase model
+        uses its pool source's defaults -- unchanged behaviour; subclasses with their own tuned
+        settings (FirstInningsWinModel) override this."""
+        return XGBWinProbabilityModel(format_type=POOL_SOURCE[self.format_type])
+
     def fit(self, states: pd.DataFrame, cache_path=None, train_final_model=True, pool_X=None, pool_y=None):
         """
         Fits Group K-Fold XGBoost classifiers grouped by match_id to prevent validation leakage,
@@ -573,13 +584,13 @@ class XGBWinProbabilityModel:
             # them) -- see POOL_SOURCE in format_spec.py. Direct index, not .get(fmt, "t20"),
             # so a format missing from POOL_SOURCE fails loudly instead of silently reusing
             # t20's men's-population-tuned hyperparameters.
-            pool_hp = XGBWinProbabilityModel(format_type=POOL_SOURCE[self.format_type])
+            pool_hp = self._pool_hyperparams()
             xgb_kwargs = dict(
                 n_estimators=pool_hp.n_estimators, max_depth=pool_hp.max_depth,
                 learning_rate=pool_hp.learning_rate, min_child_weight=pool_hp.min_child_weight,
                 subsample=pool_hp.subsample, colsample_bytree=pool_hp.colsample_bytree,
                 reg_alpha=pool_hp.reg_alpha, reg_lambda=pool_hp.reg_lambda,
-                monotone_constraints=None,
+                monotone_constraints=monotone_constraints if self.KEEP_MONOTONE_WHEN_POOLED else None,
             )
         else:
             xgb_kwargs = dict(

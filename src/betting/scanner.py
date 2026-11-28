@@ -9,7 +9,9 @@ from src.betting.value_detector import ValueDetector
 from src.betting.bet_tracker import BetTracker
 from src.features.venue_history_resolver import VenueHistoryResolver
 from src.features.venue_review_queue import queue_ambiguous_venue
-from src.data_processing.format_spec import infer_format
+from src.data_processing.format_spec import classify_betfair_market
+from src.betting.odds_recorder import best_team_match
+from src.betting.eligibility import classify_eligibility
 
 
 def run_scanner(
@@ -17,18 +19,34 @@ def run_scanner(
     hours_ahead=48,
     threshold=0.03,
     kelly_fraction=0.25,
-    bankroll=1000.0,
     format_filter="both",
     predictor=None,
     betfair=None,
     tracker=None,
+    history_resolver=None,
+    settle_pending=True,
+    log_bets=False,
 ):
     """
-    Main Pre-Match Value Betting Scanner Workflow.
+    Pre-Match Value Scanner -- PREVIEW by default.
 
-    predictor / betfair / tracker may be injected (e.g. by the web app, to reuse an
-    already-loaded PreMatchPredictor singleton). Left as None they are constructed here,
-    preserving the original CLI behaviour exactly.
+    Real paper bets are now placed only by the match-time engine
+    (src/betting/match_time_scanner.py, run by scripts/run_odds_recorder.py): eligible fixtures,
+    5 minutes before the start, priced with the announced XIs. This full-window scan prices
+    every market from team Elo + venue for a look-ahead and logs nothing unless
+    log_bets=True, so manual scans can't put off-rules bets into the active period's record.
+    Each result carries "eligibility" (None = would never be bet) and "start".
+
+    With log_bets=True, stakes are sized off the tracker's CURRENT settled bankroll (active betting period's
+    starting bankroll + settled P&L), re-read before every bet. Previously a fixed £1,000
+    notional was used, so stakes never shrank as the bankroll fell and it went negative.
+    No new bets are logged once the bankroll is <= 0. Claimed edges above the
+    ValueDetector's max_edge (10%) are rejected as model error.
+
+    predictor / betfair / tracker / history_resolver may be injected (e.g. by the web app or
+    the odds recorder, to reuse already-loaded instances). Left as None they are
+    constructed here. settle_pending=False skips the settle-pending-bets pass (the per-minute
+    loop settles on its own slower cadence; the 4-hourly settlement task also covers it).
     """
     # Ensure UTF-8 output encoding for Windows terminals
     if hasattr(sys.stdout, "reconfigure"):
@@ -37,25 +55,28 @@ def run_scanner(
         except Exception:
             pass
 
+    tracker = tracker or BetTracker()
+    detector = ValueDetector(min_edge=threshold, kelly_fraction=kelly_fraction)
+
     print(f"\n{'='*75}")
     print(f"  TheInsideEdge -- Pre-Match Value Scanner")
-    print(f"  Mode: {mode.upper()} | Bankroll: £{bankroll:,.2f} | Min Edge: {threshold:.1%}")
+    print(f"  Mode: {mode.upper() if log_bets else 'PREVIEW (no bets logged)'} | Bankroll: £{tracker.get_current_bankroll():,.2f} | "
+          f"Edge window: {threshold:.1%}-{detector.max_edge:.0%}")
     print(f"{'='*75}\n")
 
     # 1. Initialise components (reuse injected instances where provided)
     print("Initialising betting pipeline components...")
     betfair = betfair or BetfairClient()
     predictor = predictor or PreMatchPredictor()
-    detector = ValueDetector(min_edge=threshold, kelly_fraction=kelly_fraction)
-    tracker = tracker or BetTracker(starting_bankroll=bankroll)
-    history_resolver = VenueHistoryResolver()
+    history_resolver = history_resolver or VenueHistoryResolver()
 
     # 1b. Check and settle pending bets from past scans
-    print("Checking and settling pending bets from previous scans...")
-    try:
-        tracker.settle_pending_bets(betfair)
-    except Exception as e:
-        print(f"Error checking bet settlement: {e}")
+    if settle_pending:
+        print("Checking and settling pending bets from previous scans...")
+        try:
+            tracker.settle_pending_bets(betfair)
+        except Exception as e:
+            print(f"Error checking bet settlement: {e}")
 
     # 2. Fetch upcoming cricket events
     print(f"Fetching upcoming cricket events starting in the next {hours_ahead} hours...")
@@ -69,7 +90,11 @@ def run_scanner(
         print("No upcoming cricket events found on Betfair matching criteria.")
         return []
 
-    valid_elo_teams = set(predictor.t20_elos.keys()).union(set(predictor.od_elos.keys()))
+    # One Elo pool per format -- never a union across formats or genders.
+    elo_pools = {
+        "t20": set(predictor.t20_elos), "od": set(predictor.od_elos), "hnd": set(predictor.hnd_elos),
+        "t20w": set(predictor.t20w_elos), "odw": set(predictor.odw_elos), "hndw": set(predictor.hndw_elos),
+    }
 
     scanned_results = []
     value_bets_count = 0
@@ -92,21 +117,28 @@ def run_scanner(
         runner_a = runners[0]
         runner_b = runners[1]
 
-        # Fuzzy match runner names to Elo team names
-        team_a_matched, score_a = betfair.match_team_name(runner_a["runner_name"], valid_elo_teams)
-        team_b_matched, score_b = betfair.match_team_name(runner_b["runner_name"], valid_elo_teams)
-
-        if not team_a_matched or not team_b_matched:
-            print(f"  -> Skipping: Could not match runner names ({runner_a['runner_name']} / {runner_b['runner_name']}) to Elo database.")
-            continue
-
-        # Infer format from event_name, competition_name, and market_name
+        # Classify the market BEFORE matching teams: women's markets ("Sydney Thunder W",
+        # WBBL) must route to the women's model and Elo pool, and Test / T10 / 3-runner
+        # markets must be skipped. Previously infer_format() (men's codes only, default t20)
+        # plus a men's t20+od Elo union priced WBBL games with the men's T20 model.
         comp_name = odds_data.get("competition_name", "")
-        market_name = odds_data.get("market_name", "")
-        fmt = infer_format(f"{event_name} {comp_name} {market_name}")
+        fmt = classify_betfair_market(event_name, comp_name, [r["runner_name"] for r in runners])
+        if fmt is None:
+            print("  -> Skipping: match type not modelled (Test / T10 / first-class / not 2 runners).")
+            continue
 
         if format_filter not in ["both", "all"] and format_filter.lower() != fmt:
             print(f"  -> Skipping format {fmt} (filtered for {format_filter}).")
+            continue
+
+        # Fuzzy match runner names against THIS format's own Elo pool only (gender-safe;
+        # also refuses to match "West Indies A" to the senior side).
+        elo_pool = elo_pools[fmt]
+        team_a_matched = best_team_match(runner_a["runner_name"], elo_pool)
+        team_b_matched = best_team_match(runner_b["runner_name"], elo_pool)
+
+        if not team_a_matched or not team_b_matched or team_a_matched == team_b_matched:
+            print(f"  -> Skipping: Could not match runner names ({runner_a['runner_name']} / {runner_b['runner_name']}) to the {fmt} Elo database.")
             continue
 
         back_odds_a = runner_a["back_price"]
@@ -182,14 +214,24 @@ def run_scanner(
         val_analysis["event_id"] = event_id
         val_analysis["event_name"] = event_name
         val_analysis["format"] = fmt
+        val_analysis["eligibility"] = (classify_eligibility(fmt, comp_name, [r["runner_name"] for r in runners]) or {}).get("label")
+        val_analysis["start"] = odds_data.get("market_start_time") or ev.get("open_date")
         val_analysis["venue"] = match_venue or "N/A"
 
         scanned_results.append(val_analysis)
 
-        # Log value bets (only if Kelly stake is > 0)
-        if val_analysis["is_value_a"]:
-            stake_amount = round(bankroll * val_analysis["kelly_stake_a"], 2)
-            if stake_amount > 0:
+        for side in ("a", "b"):
+            if val_analysis[f"edge_rejected_{side}"]:
+                print(f"  -> Rejected: claimed edge {val_analysis[f'edge_{side}']:+.1%} on "
+                      f"{val_analysis[f'team_{side}']} exceeds the {detector.max_edge:.0%} cap.")
+
+        # Log value bets (only if Kelly stake is > 0), sized off the live settled bankroll.
+        if log_bets and val_analysis["is_value_a"]:
+            current_bankroll = tracker.get_current_bankroll(tracker.book_of(fmt) if tracker.books else None)
+            stake_amount = round(current_bankroll * val_analysis["kelly_stake_a"], 2)
+            if current_bankroll <= 0:
+                print(f"  -> Not betting: bankroll is £{current_bankroll:,.2f}.")
+            elif stake_amount > 0:
                 value_bets_count += 1
                 tracker.log_bet(
                     event_id=event_id,
@@ -211,9 +253,12 @@ def run_scanner(
                     dedupe_fixture=True,
                 )
 
-        if val_analysis["is_value_b"]:
-            stake_amount = round(bankroll * val_analysis["kelly_stake_b"], 2)
-            if stake_amount > 0:
+        if log_bets and val_analysis["is_value_b"]:
+            current_bankroll = tracker.get_current_bankroll(tracker.book_of(fmt) if tracker.books else None)
+            stake_amount = round(current_bankroll * val_analysis["kelly_stake_b"], 2)
+            if current_bankroll <= 0:
+                print(f"  -> Not betting: bankroll is £{current_bankroll:,.2f}.")
+            elif stake_amount > 0:
                 value_bets_count += 1
                 tracker.log_bet(
                     event_id=event_id,
@@ -261,8 +306,7 @@ def run_scanner(
         print(f"{match_str:<30} | {fmt_str:<4} | {m_prob:<7} | {mk_prob:<7} | {edge_str:<7} | {odds_str:<6} | {action}")
 
     print(f"{'='*85}\n")
-    print(f"Value bets identified: {value_bets_count}")
-    print(f"Bet log saved to: {tracker.log_path}\n")
+    print(f"Value bets logged: {value_bets_count}" + ("" if log_bets else " (preview -- nothing logged)") + "\n")
 
     return scanned_results
 
@@ -273,8 +317,12 @@ if __name__ == "__main__":
     parser.add_argument("--hours-ahead", type=int, default=48, help="Scan window in hours")
     parser.add_argument("--threshold", type=float, default=0.03, help="Minimum edge threshold (default 0.03 = 3%%)")
     parser.add_argument("--kelly-fraction", type=float, default=0.25, help="Fractional Kelly multiplier (default 0.25)")
-    parser.add_argument("--bankroll", type=float, default=1000.0, help="Starting bankroll balance in GBP")
-    parser.add_argument("--format", choices=["t20", "od", "both"], default="both", help="Format filter")
+    # No --bankroll: stakes come from the ledger's current bankroll. A period's starting
+    # bankroll is set when it is started (scripts/start_betting_period.py --bankroll).
+    parser.add_argument("--format", choices=["both", "all", "t20", "od", "hnd", "t20w", "odw", "hndw"],
+                        default="both", help="Format filter ('both'/'all' = every modelled format)")
+    parser.add_argument("--log-bets", action="store_true",
+                        help="Actually log paper bets (off by default: real bets come from the match-time loop)")
 
     args = parser.parse_args()
 
@@ -283,6 +331,6 @@ if __name__ == "__main__":
         hours_ahead=args.hours_ahead,
         threshold=args.threshold,
         kelly_fraction=args.kelly_fraction,
-        bankroll=args.bankroll,
         format_filter=args.format,
+        log_bets=args.log_bets,
     )

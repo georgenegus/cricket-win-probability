@@ -193,6 +193,9 @@ class ESPNCricInfoScraper(LiveScorecardFeed):
                         "status_detail": full_status.get("summary", "") or full_status.get("longSummary", ""),
                         "event_type": ev.get("eventType", ""),
                         "class_card": class_info.get("generalClassCard", ""),
+                        # Scheduled start (ISO UTC) -- used to match the fixture to its
+                        # recorded Betfair market for the pre-game odds chart.
+                        "start_time": ev.get("date", ""),
                     })
         # Live first, then upcoming.
         games.sort(key=lambda g: 0 if g["state"] == "in" else 1)
@@ -361,6 +364,33 @@ class ESPNCricInfoScraper(LiveScorecardFeed):
             if team_name and players:
                 lineups[team_name] = players
         return lineups
+
+    def get_squads(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Announced SQUADS (published before the toss, typically 13-18 per side; `rosters`,
+        read by get_lineups(), stays empty until the XIs are named). Returns
+        {team_display_name: [{"id", "name", "position", "keeper"}, ...]}, position being ESPN's
+        role code (e.g. "BL", "AR", "WBT"). {} when no squad is published."""
+        if not self.match_id:
+            raise RuntimeError("Scraper not connected to a match. Call connect() first.")
+        data = getattr(self, "_last_summary", None)
+        if data is None:
+            resp = self.session.get(self._summary_url(), timeout=self.timeout)
+            resp.raise_for_status()
+            data = resp.json()
+            self._last_summary = data
+        squads: Dict[str, List[Dict[str, Any]]] = {}
+        for sq in data.get("squads", []) or []:
+            team_name = (sq.get("team", {}) or {}).get("displayName", "")
+            players = []
+            for a in sq.get("athletes", []) or []:
+                name = a.get("displayName") or a.get("name") or a.get("fullName")
+                if name:
+                    players.append({"id": a.get("id"), "name": str(name),
+                                    "position": (a.get("position") or {}).get("abbreviation"),
+                                    "keeper": bool(a.get("keeper"))})
+            if team_name and players:
+                squads[team_name] = players
+        return squads
 
     def poll(self, interval_seconds: float = 10.0) -> Generator[DeliveryUpdate, None, None]:
         """

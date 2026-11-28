@@ -34,10 +34,29 @@ class BetTracker:
         "mode",
     ]
 
-    def __init__(self, log_path="data/betting/bet_log.csv", starting_bankroll=1000.0):
+    # Men's and women's bets are kept in separate books (each with its own starting bankroll,
+    # stake sizing and P&L) so each gender's models get an independent record. A bet's book is
+    # derived from its format code's gender (format_spec), never stored separately.
+    BOOKS = ("men", "women")
+    _FROM_PERIOD = object()
+
+    def __init__(self, log_path="data/betting/bet_log.csv", starting_bankroll=None, commission=0.05,
+                 books=_FROM_PERIOD):
+        """
+        Args:
+            log_path: Ledger CSV.
+            starting_bankroll: Explicit starting bankroll (per book when books are separate).
+                Leave None to use the active betting period's (src/betting/betting_periods.py),
+                re-read on every access so a period started elsewhere is picked up immediately.
+            commission: Betfair commission deducted from winning bets' P&L at settlement.
+            books: list of separate books (e.g. ["men", "women"]) or None for one combined book.
+                Default: whatever the active betting period records.
+        """
         self.primary_log_path = Path(log_path)
         self.primary_log_path.parent.mkdir(parents=True, exist_ok=True)
-        self.starting_bankroll = float(starting_bankroll)
+        self._starting_bankroll = None if starting_bankroll is None else float(starting_bankroll)
+        self._books = books
+        self.commission = float(commission)
         self.active_log_path = self.primary_log_path
 
         if not self.primary_log_path.exists():
@@ -47,6 +66,47 @@ class BetTracker:
             except PermissionError:
                 self.active_log_path = self.primary_log_path.parent / "bet_log_latest.csv"
                 df.to_csv(self.active_log_path, index=False)
+
+    @property
+    def starting_bankroll(self):
+        """Starting bankroll of ONE book (or of the single combined book)."""
+        if self._starting_bankroll is not None:
+            return self._starting_bankroll
+        from src.betting.betting_periods import active_period
+
+        return float(active_period(self.primary_log_path.parent)["starting_bankroll"])
+
+    @property
+    def books(self):
+        """Separate books in force (list), or None when the ledger is one combined book."""
+        if self._books is not BetTracker._FROM_PERIOD:
+            return list(self._books) if self._books else None
+        from src.betting.betting_periods import active_period
+
+        books = active_period(self.primary_log_path.parent).get("books")
+        return list(books) if books else None
+
+    @staticmethod
+    def book_of(format_type):
+        """'women' for a women's format code (t20w / odw / hndw), else 'men'."""
+        from src.data_processing.format_spec import spec
+
+        try:
+            return "women" if spec(str(format_type))["gender"] == "female" else "men"
+        except Exception:
+            return "men"
+
+    def starting_bankroll_for(self, book=None):
+        """A book's starting bankroll; book=None -> combined (sum of every book's)."""
+        books = self.books
+        if book is None and books:
+            return float(self.starting_bankroll) * len(books)
+        return float(self.starting_bankroll)
+
+    def _filter_book(self, df, book):
+        if book is None or df.empty:
+            return df
+        return df[df["format"].map(self.book_of) == book]
 
     @property
     def log_path(self):
@@ -72,14 +132,33 @@ class BetTracker:
             print(f"[WARNING] Saving bet log to active location: {self.active_log_path}")
             df.to_csv(self.active_log_path, index=False)
 
-    def get_current_bankroll(self):
-        """Calculates current bankroll based on initial balance and net settled P&L."""
-        df = self._load_df()
+    def get_current_bankroll(self, book=None):
+        """Current bankroll = starting balance + net settled P&L, for one book ("men" /
+        "women") or, with book=None, all books combined. Stakes must be sized off the bet's
+        OWN book (book_of(format)) so one gender's results never move the other's stakes."""
+        start = self.starting_bankroll_for(book)
+        df = self._filter_book(self._load_df(), book)
         if df.empty or "pnl" not in df.columns:
-            return self.starting_bankroll
+            return round(start, 2)
 
-        settled_pnl = df["pnl"].dropna().sum()
-        return round(float(self.starting_bankroll + settled_pnl), 2)
+        settled_pnl = pd.to_numeric(df["pnl"], errors="coerce").dropna().sum()
+        return round(float(start + settled_pnl), 2)
+
+    def _running_bankroll(self, df):
+        """bankroll_after for every row: the running balance of that row's own book (or of
+        the combined ledger when books are not separate), in ledger order."""
+        books = self.books
+        start = float(self.starting_bankroll)
+        running = {}
+        out = []
+        for i in range(len(df)):
+            key = self.book_of(df.iloc[i]["format"]) if books else "_all"
+            running.setdefault(key, start)
+            pnl = df.iloc[i]["pnl"]
+            if pd.notna(pnl):
+                running[key] += float(pnl)
+            out.append(round(running[key], 2))
+        return out
 
     @staticmethod
     def _fixture_key(match_description, match_date):
@@ -117,6 +196,7 @@ class BetTracker:
         selection_id=None,
         open_date=None,
         dedupe_fixture=False,
+        allow_repeat=False,
     ):
         """Appends a new bet record with result='pending'.
 
@@ -141,7 +221,7 @@ class BetTracker:
         # rather than the raw event_id collapses all of those onto one bet, so a
         # fixture is never backed twice. Checked against every prior row (not just
         # pending ones) so a settled/voided flip can't be re-bet the next day.
-        if not df.empty:
+        if not df.empty and not allow_repeat:
             # Backstop for rows logged before match_date existed: an exact re-scan
             # of the same event+selection while it is still pending.
             same_event_pending = (
@@ -164,7 +244,7 @@ class BetTracker:
                     return None
 
         timestamp = datetime.now(timezone.utc).isoformat()
-        current_bankroll = self.get_current_bankroll()
+        current_bankroll = self.get_current_bankroll(self.book_of(format_type) if self.books else None)
 
         new_row = {
             "timestamp": timestamp,
@@ -256,7 +336,8 @@ class BetTracker:
         odds = float(df.loc[idx, "decimal_odds"])
 
         if res == "win":
-            pnl = stake * (odds - 1.0)
+            # Betfair charges commission on net winnings only (losses pay nothing).
+            pnl = stake * (odds - 1.0) * (1.0 - self.commission)
         elif res == "loss":
             pnl = -stake
         elif res == "void":
@@ -267,12 +348,8 @@ class BetTracker:
         df.loc[idx, "result"] = res
         df.loc[idx, "pnl"] = round(pnl, 2)
 
-        # Recalculate running bankroll after each settled bet
-        curr = self.starting_bankroll
-        for i in range(len(df)):
-            if pd.notna(df.loc[i, "pnl"]):
-                curr += float(df.loc[i, "pnl"])
-            df.loc[i, "bankroll_after"] = round(curr, 2)
+        # Recalculate running bankroll after each settled bet (per book when books are separate)
+        df["bankroll_after"] = self._running_bankroll(df)
 
         self._save_df(df)
         print(f"Updated event {event_id} ({df.loc[idx, 'match_description']}): {res.upper()} (P&L: £{pnl:+.2f})")
@@ -285,23 +362,58 @@ class BetTracker:
             return pd.DataFrame(columns=self.COLUMNS)
         return df[df["result"] == "pending"]
 
-    def get_all_bets(self, newest_first=True):
-        """Returns the full ledger as a list of plain dicts (NaN -> None), JSON-safe.
+    def get_all_bets(self, newest_first=True, book=None):
+        """Returns the ledger (optionally one book's bets) as a list of plain dicts (NaN ->
+        None), JSON-safe, each tagged with its "book".
 
         Ordered newest-first by default so the UI can render the most recent bets on top.
         """
-        df = self._load_df()
+        df = self._filter_book(self._load_df(), book)
         if df.empty:
             return []
+        df = df.copy()
+        df["book"] = df["format"].map(self.book_of)
         if "timestamp" in df.columns:
             df = df.sort_values("timestamp", ascending=not newest_first, na_position="last")
         # object dtype so pd.notna works per-cell; then map NaN/NaT -> None for valid JSON
         records = df.astype(object).where(pd.notna(df), None).to_dict(orient="records")
         return records
 
-    def get_summary(self):
-        """Returns aggregate performance stats dict."""
-        df = self._load_df()
+    def get_breakdown(self, book=None):
+        """Per-format (i.e. per-model) record of SETTLED win/loss bets: count, record, stake,
+        P&L, ROI, and the Brier score of the model's vs the market's probabilities on those
+        same bets -- the direct read on whether each model is beating the market."""
+        df = self._filter_book(self._load_df(), book)
+        settled = df[df["result"].isin(["win", "loss"])].copy() if not df.empty else df
+        rows = []
+        if settled.empty:
+            return rows
+        settled["won"] = (settled["result"] == "win").astype(float)
+        for col in ("model_prob", "fair_market_prob", "stake", "pnl"):
+            settled[col] = pd.to_numeric(settled[col], errors="coerce")
+        for fmt, g in settled.groupby("format"):
+            staked = float(g["stake"].sum())
+            pnl = float(g["pnl"].sum())
+            rows.append({
+                "format": str(fmt),
+                "book": self.book_of(fmt),
+                "settled": int(len(g)),
+                "wins": int(g["won"].sum()),
+                "losses": int(len(g) - g["won"].sum()),
+                "staked": round(staked, 2),
+                "pnl": round(pnl, 2),
+                "roi_pct": round(pnl / staked * 100.0, 2) if staked > 0 else 0.0,
+                "avg_model_prob": round(float(g["model_prob"].mean()), 4),
+                "avg_market_prob": round(float(g["fair_market_prob"].mean()), 4),
+                "win_rate": round(float(g["won"].mean()), 4),
+                "brier_model": round(float(((g["model_prob"] - g["won"]) ** 2).mean()), 4),
+                "brier_market": round(float(((g["fair_market_prob"] - g["won"]) ** 2).mean()), 4),
+            })
+        return sorted(rows, key=lambda r: (r["book"], r["format"]))
+
+    def get_summary(self, book=None):
+        """Returns aggregate performance stats dict (one book, or all books combined)."""
+        df = self._filter_book(self._load_df(), book)
         if df.empty:
             return {
                 "total_bets": 0,
@@ -313,7 +425,8 @@ class BetTracker:
                 "total_pnl": 0.0,
                 "roi_pct": 0.0,
                 "avg_edge": 0.0,
-                "current_bankroll": self.starting_bankroll,
+                "current_bankroll": self.get_current_bankroll(book),
+                "starting_bankroll": self.starting_bankroll_for(book),
             }
 
         settled = df[df["result"].isin(["win", "loss"])]
@@ -340,5 +453,6 @@ class BetTracker:
             "total_pnl": round(float(total_pnl), 2),
             "roi_pct": round(float(roi_pct), 2),
             "avg_edge": round(float(avg_edge), 4),
-            "current_bankroll": self.get_current_bankroll(),
+            "current_bankroll": self.get_current_bankroll(book),
+            "starting_bankroll": self.starting_bankroll_for(book),
         }

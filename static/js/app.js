@@ -1113,6 +1113,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!matchId) {
             explSummary.style.display = "none";
             hideExplorerCharts();
+            if (explorerMode === "wpa") clearMatchWpa();
             return;
         }
         // The timeline source toggle only affects ball-by-ball mode (the other two modes hit
@@ -1124,17 +1125,152 @@ document.addEventListener("DOMContentLoaded", () => {
             prefillMcForMatch(matchId, fmt);
         } else if (explorerMode === "lineups") {
             loadMatchLineups(matchId, fmt);
+        } else if (explorerMode === "wpa") {
+            loadMatchWpa(matchId, fmt, document.getElementById("expl-source").value);
+        } else if (explorerMode === "odds") {
+            loadMatchOdds(matchId, fmt);
         } else {
             loadBallByBall(matchId, fmt, document.getElementById("expl-source").value);
+        }
+    }
+
+    // --------------------------------------------------
+    // Betfair Odds sub-tab: market implied probability (pre-match + in-play) vs the model.
+    // --------------------------------------------------
+    let oddsPreChart = null, oddsInplayChart = null;
+
+    function oddsLineChart(canvasId, datasets, xTitle) {
+        const ctx = document.getElementById(canvasId).getContext("2d");
+        return new Chart(ctx, {
+            type: "line",
+            data: { datasets },
+            options: {
+                responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
+                interaction: { mode: "nearest", intersect: false, axis: "x" },
+                scales: {
+                    x: { type: "linear", grid: { display: false }, ticks: { color: "#94a3b8", maxTicksLimit: 10 },
+                         title: { display: true, text: xTitle, color: "#64748b" } },
+                    y: { min: 0, max: 100, grid: { color: "rgba(255, 255, 255, 0.04)" },
+                         ticks: { color: "#94a3b8", callback: (v) => v + "%" } },
+                },
+                plugins: {
+                    legend: { labels: { color: "#cbd5e1", boxWidth: 12 } },
+                    tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1)}%` } },
+                },
+            },
+        });
+    }
+
+    function clearOdds(message) {
+        document.getElementById("odds-status").textContent = message;
+        document.getElementById("odds-kpis").innerHTML = "";
+        document.getElementById("odds-source").textContent = "";
+        oddsPreChart?.destroy(); oddsPreChart = null;
+        oddsInplayChart?.destroy(); oddsInplayChart = null;
+    }
+
+    async function loadMatchOdds(matchId, fmt) {
+        clearOdds("Loading Betfair odds…");
+        try {
+            const [oRes, tRes] = await Promise.all([
+                fetch(`/api/match/${encodeURIComponent(matchId)}/odds?format=${encodeURIComponent(fmt)}`),
+                fetch(`/api/match/${encodeURIComponent(matchId)}?format=${encodeURIComponent(fmt)}`),
+            ]);
+            const odds = await oRes.json();
+            const tl = await tRes.json();
+            if (matchSelect.value !== matchId) return;  // selection changed while loading
+            if (!odds.available) { clearOdds(odds.reason || "No Betfair odds for this match."); return; }
+
+            const chasing = tl.chasing_team || odds.teams[1];
+            const chaseIdx = odds.teams.indexOf(chasing) >= 0 ? odds.teams.indexOf(chasing) : 1;
+            const forChase = (p) => p == null ? null : (chaseIdx === 0 ? p : 1 - p);
+            const pct = (p) => p == null ? "—" : (forChase(p) * 100).toFixed(1) + "%";
+            const start = odds.market.start_ts;
+            const st = odds.stats;
+
+            document.getElementById("odds-status").textContent =
+                `${odds.market.event_name} · ${chasing}'s implied chance of winning (chasing). ` +
+                (odds.market.winner ? `Winner: ${odds.market.winner}.` : "No winner settled (abandoned or no result).");
+            const tiles = [
+                ["First trade", pct(st.open), st.first_trade_hours_before != null ? `${st.first_trade_hours_before} h before` : ""],
+                ["24 h before", pct(st.t_minus_24h), ""],
+                ["1 h before", pct(st.t_minus_60m), ""],
+                ["30 min before", pct(st.t_minus_30m), "around the toss"],
+                ["At the start", pct(st.close), "closing price"],
+                ["Model at chase start", tl.start_win_probability != null ? (tl.start_win_probability * 100).toFixed(1) + "%" : "—", "ball-by-ball model"],
+                ["In-play range", st.inplay_low == null ? "—" : `${pct(chaseIdx === 0 ? st.inplay_low : st.inplay_high)} – ${pct(chaseIdx === 0 ? st.inplay_high : st.inplay_low)}`, ""],
+            ];
+            document.getElementById("odds-kpis").innerHTML = tiles.map(([t, v, sub]) =>
+                `<div class="metric-card"><span class="metric-title">${escHtml(t)}</span><span class="metric-value">${escHtml(v)}</span>` +
+                (sub ? `<span class="u-text-muted u-text-xs">${escHtml(sub)}</span>` : "") + `</div>`).join("");
+            document.getElementById("odds-source").textContent =
+                `${odds.source}. ${odds.market.n_ticks.toLocaleString("en-GB")} price updates.`;
+
+            const preData = odds.pre.map(([ts, p]) => ({ x: (ts - start) / 3.6e6, y: forChase(p) * 100 }));
+            oddsPreChart = oddsLineChart("odds-pre-chart", [
+                { label: `Market: ${chasing}`, data: preData, borderColor: "#00f2fe", backgroundColor: "#00f2fe",
+                  borderWidth: 2, pointRadius: 0, stepped: true },
+            ], "Hours relative to the start");
+
+            const inData = odds.inplay.map(([ts, p]) => ({ x: (ts - start) / 60000, y: forChase(p) * 100 }));
+            const datasets = [{ label: `Market: ${chasing}`, data: inData, borderColor: "#00f2fe",
+                                backgroundColor: "#00f2fe", borderWidth: 2, pointRadius: 0, stepped: true }];
+            const balls = tl.timeline || [];
+            if (odds.chase_window && balls.length > 1) {
+                // Pin the ball where the MODEL first becomes decided (and stays decided) to the
+                // moment the MARKET became decided (chase_window[1]); balls after it continue at
+                // the same pace. In a normal finish both happen on the final ball. Without this,
+                // one-sided chases (market at 99% overs early) or slow settlement skew the timing.
+                const [cs, ce] = odds.chase_window;
+                const DECIDED = 0.985;
+                let kDec = balls.length - 1;
+                for (let i = balls.length - 1; i >= 0; i--) {
+                    const p = balls[i].win_probability;
+                    const last = balls[balls.length - 1].win_probability;
+                    const sameSide = (p >= 0.5) === (last >= 0.5);
+                    if ((p >= DECIDED || p <= 1 - DECIDED) && sameSide) kDec = i; else break;
+                }
+                const pace = (ce - cs) / Math.max(kDec, 1);
+                const ballTs = balls.map((_, i) => cs + pace * i);
+                datasets.push({
+                    label: "Model (chase, approx. timing)", borderColor: "#c084fc", backgroundColor: "#c084fc",
+                    borderWidth: 2, pointRadius: 0, borderDash: [5, 3],
+                    data: balls.map((b, i) => ({ x: (ballTs[i] - start) / 60000, y: b.win_probability * 100 })),
+                });
+                // Blend (the in-play paper book's rule): at every market update during the chase,
+                // combine the market price with the model's latest ball from lag_ms earlier.
+                if (odds.blend) {
+                    const { a, b_market: bm, b_model: bx, lag_ms: lag } = odds.blend;
+                    const logit = (p) => { const q = Math.min(Math.max(p, 1e-4), 1 - 1e-4); return Math.log(q / (1 - q)); };
+                    const blendData = [];
+                    let k = -1;
+                    for (const [ts, p] of odds.inplay) {
+                        if (ts < cs || ts > ce) continue;
+                        while (k + 1 < balls.length && ballTs[k + 1] <= ts - lag) k++;
+                        if (k < 0) continue;
+                        const z = a + bm * logit(forChase(p)) + bx * logit(balls[k].win_probability);
+                        blendData.push({ x: (ts - start) / 60000, y: 100 / (1 + Math.exp(-z)) });
+                    }
+                    if (blendData.length) datasets.push({
+                        label: "Blend (market + model 1 min behind)", borderColor: "#fbbf24", backgroundColor: "#fbbf24",
+                        borderWidth: 2, pointRadius: 0, stepped: true, data: blendData,
+                    });
+                }
+            }
+            oddsInplayChart = oddsLineChart("odds-inplay-chart", datasets, "Minutes since the start");
+        } catch (err) {
+            console.error(err);
+            clearOdds("Could not load Betfair odds for this match.");
         }
     }
 
     matchSelect.addEventListener("change", renderSelectedMatch);
     on("expl-source", "change", (e) => {
         setRatingSource(e.target.value);
-        if (explorerMode === "bbb" && matchSelect.value) {
+        if ((explorerMode === "bbb" || explorerMode === "wpa") && matchSelect.value) {
             const fmt = matchSelect.options[matchSelect.selectedIndex]?.dataset.format || "";
-            loadBallByBall(matchSelect.value, fmt, e.target.value);
+            if (explorerMode === "bbb") loadBallByBall(matchSelect.value, fmt, e.target.value);
+            else loadMatchWpa(matchSelect.value, fmt, e.target.value);
         }
     });
 
@@ -1347,6 +1483,243 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
+    // --------------------------------------------------
+    // Match Explorer: Batter Impact (Win Probability Added) sub-panel
+    // --------------------------------------------------
+    // WPA values are probabilities (0.25 = 25 pts of chase win probability); shown as signed pts.
+    // wpaMetric picks what both cards show and rank by: "wpa" (raw -- who won the game) or
+    // "wpa_li" (each ball's swing divided by its leverage -- who batted best for the situation).
+    let wpaMetric = "wpa";
+    const fmtPts = (v) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)} pts`;
+    const fmtLev = (v) => `${v.toFixed(2)}×`;
+
+    function wpaValueHTML(wpa) {
+        const pts = wpa * 100;
+        const cls = pts >= 0 ? "wpa-value-pos" : "wpa-value-neg";
+        return `<span class="wpa-value ${cls}">${pts >= 0 ? "+" : ""}${pts.toFixed(1)} pts</span>`;
+    }
+
+    // `detail` is one line of text or an array of lines; `tooltip` (optional) is the hover text.
+    function wpaRowHTML(rank, name, detail, wpa, accentColor, extraClass = "", tooltip = "") {
+        const lines = (Array.isArray(detail) ? detail : [detail]).filter(Boolean);
+        return `
+            <div class="leaderboard-item wpa-item ${extraClass}"${tooltip ? ` title="${escHtml(tooltip)}"` : ""}>
+                <span class="lb-accent" style="background:${accentColor}"></span>
+                <span class="leaderboard-rank">${rank}</span>
+                <span class="wpa-name-block">
+                    <span class="leaderboard-name">${escHtml(name)}</span>
+                    ${lines.map(l => `<span class="wpa-detail">${escHtml(l)}</span>`).join("")}
+                </span>
+                ${wpaValueHTML(wpa)}
+            </div>`;
+    }
+
+    // Scorecard-style "56* (42)": not-out batters get the asterisk.
+    function battingFigure(r) {
+        return `${r.runs}${r.dismissed ? "" : "*"} (${r.balls})`;
+    }
+
+    function clearMatchWpa() {
+        document.getElementById("wpa-match-list").innerHTML = "";
+        document.getElementById("wpa-match-subtitle").textContent = "Chasing batters, in batting order";
+        const empty = document.getElementById("wpa-match-empty");
+        empty.textContent = "Select a match above to see each chasing batter's impact.";
+        empty.style.display = "block";
+    }
+
+    function renderMatchWpa(data) {
+        const list = document.getElementById("wpa-match-list");
+        const empty = document.getElementById("wpa-match-empty");
+        const rows = Array.isArray(data.batter_wpa) ? data.batter_wpa : [];
+        if (!rows.length) {
+            list.innerHTML = "";
+            empty.textContent = "No chase deliveries to attribute for this match.";
+            empty.style.display = "block";
+            return;
+        }
+        const adjusted = wpaMetric === "wpa_li";
+        if (adjusted && !data.leverage_available) {
+            list.innerHTML = "";
+            empty.textContent = `Leverage-adjusted WPA isn't built for this format yet. Run `
+                + `py scripts/build_batter_wpa.py --formats ${data.format_type}.`;
+            empty.style.display = "block";
+            return;
+        }
+        empty.style.display = "none";
+        const color = teamVisual(data.chasing_team).color;
+        document.getElementById("wpa-match-subtitle").textContent =
+            `${data.chasing_team} chasing ${data.target} — in batting order`;
+
+        let order = 0;
+        const html = rows.map(r => {
+            const detail = adjusted
+                ? (r.is_extras ? `raw ${fmtPts(r.wpa)}` : `${battingFigure(r)} · avg leverage ${fmtLev(r.avg_leverage)} · raw ${fmtPts(r.wpa)}`)
+                : (r.is_extras ? "" : battingFigure(r));
+            return r.is_extras
+                ? wpaRowHTML("–", "Extras (wides)", detail, r[wpaMetric], "#64748b", "wpa-extras-item")
+                : wpaRowHTML(++order, r.batter, detail, r[wpaMetric], color);
+        }).join("");
+
+        let foot = "";
+        if (adjusted) {
+            // No reconciliation in this view: dividing by leverage breaks the sum to the result.
+            foot = `<p class="wpa-footnote">Each ball's swing divided by its leverage `
+                + `(1.00× = an average chase ball in this format). Doesn't add up to the result.</p>`;
+        } else if (data.start_win_probability != null) {
+            // Reconciliation line: everything above sums to (result − start-of-chase probability).
+            const start = data.start_win_probability;
+            const total = rows.reduce((s, r) => s + r.wpa, 0);
+            foot = `<p class="wpa-footnote">Start of chase ${(start * 100).toFixed(1)}% → ${data.result === "won" ? "won" : "lost"}. `
+                + `Net ${fmtPts(total)} across the innings.</p>`;
+        }
+        list.innerHTML = html + foot;
+    }
+
+    async function loadMatchWpa(matchId, fmt, source = ratingSource) {
+        explSummary.style.display = "none";  // the chase-outcome card belongs to ball-by-ball mode
+        const key = bbbKeyFor(matchId, fmt, source);
+        const cached = bbbCache.get(key);
+        if (cached) {
+            renderMatchWpa(cached);
+            return;
+        }
+        const empty = document.getElementById("wpa-match-empty");
+        document.getElementById("wpa-match-list").innerHTML = "";
+        empty.textContent = "Computing ball-by-ball win probability…";
+        empty.style.display = "block";
+        try {
+            // Same payload as the ball-by-ball view, so it shares that mode's cache both ways.
+            const res = await fetch(`/api/match/${matchId}?format=${fmt}&source=${source}`);
+            const data = await res.json();
+            if (!res.ok || data.error || !Array.isArray(data.timeline)) {
+                empty.textContent = `Could not load this match${data.error ? `: ${data.error}` : ""}.`;
+                return;
+            }
+            bbbCache.set(key, data);
+            // Ignore a late response if the user has since picked another match or mode.
+            if (explorerMode === "wpa" && matchSelect.value === matchId) renderMatchWpa(data);
+        } catch (err) {
+            console.error("Failed to fetch match WPA", err);
+            empty.textContent = "Could not load this match.";
+        }
+    }
+
+    const wpaLbCache = new Map();  // `${fmt}:${mode}:${metric}:${comp}:${year}` -> /api/wpa/leaderboard response
+    let wpaLbMode = "innings";
+    let wpaLbFilterFormat = null;  // format the competition/year dropdowns were last built for
+
+    // Rebuild the competition/year dropdowns from the server's list for this format, keeping
+    // the current pick if it still exists (it won't after a format change).
+    function fillWpaLbFilters(data) {
+        if (wpaLbFilterFormat === data.format_type) return;
+        wpaLbFilterFormat = data.format_type;
+        const comp = document.getElementById("wpa-lb-competition");
+        const year = document.getElementById("wpa-lb-year");
+        comp.innerHTML = `<option value="all">All competitions</option>` + (data.competitions || [])
+            .map(c => `<option value="${escHtml(c.code)}">${escHtml(c.label)} (${c.matches})</option>`).join("");
+        year.innerHTML = `<option value="all">All years</option>` + (data.years || [])
+            .map(y => `<option value="${escHtml(y)}">${escHtml(y)}</option>`).join("");
+        comp.value = data.competition;
+        year.value = data.year;
+    }
+
+    function renderWpaLeaderboard(data) {
+        fillWpaLbFilters(data);
+        const list = document.getElementById("wpa-lb-list");
+        if (!data.rows || !data.rows.length) {
+            list.innerHTML = `<p class="key-moments-empty">No chase innings recorded for this selection.</p>`;
+            return;
+        }
+        const compLabel = Object.fromEntries((data.competitions || []).map(c => [c.code, c.label]));
+        const adjusted = data.metric === "wpa_li";
+        // Tooltips always carry both numbers, so either view shows what the other would say.
+        const both = (r) => `Raw WPA ${fmtPts(r.wpa)} · leverage-adjusted ${fmtPts(r.wpa_li)}`;
+        list.innerHTML = data.rows.map((r, i) => {
+            const color = teamVisual(r.batting_team).color;
+            if (data.mode === "career") {
+                const sr = r.balls ? ((r.runs / r.balls) * 100).toFixed(1) : "–";
+                const perInnsVal = adjusted ? r.wpa_li_per_innings : r.wpa_per_innings;
+                const perInns = `${(perInnsVal * 100).toFixed(1)} pts/inns`;
+                const lines = [`${r.batting_team} · ${r.innings} chase inns`, `${r.runs} runs (${r.balls} balls, SR ${sr}) · ${perInns}`];
+                const tip = `${r.batter}\n${both(r)}\nMain chasing side: ${r.batting_team}\n`
+                    + `${r.innings} chase innings · ${r.runs} runs off ${r.balls} balls (SR ${sr})\n${perInns}`;
+                return wpaRowHTML(i + 1, r.batter, lines, r[data.metric], color, "", tip);
+            }
+            const comp = compLabel[r.competition] || (r.competition || "").toUpperCase();
+            const result = r.won ? "won" : "lost";
+            const lines = [
+                `${battingFigure(r)} · ${r.batting_team} v ${r.opponent}`,
+                [comp, r.date, `chasing ${r.target}`, result].filter(Boolean).join(" · "),
+            ];
+            if (adjusted) lines.push(`avg leverage ${fmtLev(r.avg_leverage)} · raw ${fmtPts(r.wpa)}`);
+            const tip = `${r.batter} — ${battingFigure(r)}\n${both(r)}\navg leverage ${fmtLev(r.avg_leverage)}\n`
+                + `${r.batting_team} v ${r.opponent}\n${[comp, r.date].filter(Boolean).join(", ")}\nChasing ${r.target} — ${result}`;
+            return wpaRowHTML(i + 1, r.batter, lines, r[data.metric], color, "", tip);
+        }).join("");
+    }
+
+    function wpaLbSelection() {
+        const fmt = document.getElementById("wpa-lb-format").value;
+        // Competition/year lists belong to one format -- a format switch starts unfiltered.
+        const sameFmt = wpaLbFilterFormat === fmt;
+        const comp = sameFmt ? document.getElementById("wpa-lb-competition").value : "all";
+        const year = sameFmt ? document.getElementById("wpa-lb-year").value : "all";
+        return { fmt, comp, year, key: `${fmt}:${wpaLbMode}:${wpaMetric}:${comp}:${year}` };
+    }
+
+    async function loadWpaLeaderboard() {
+        const { fmt, comp, year, key } = wpaLbSelection();
+        const list = document.getElementById("wpa-lb-list");
+        if (wpaLbCache.has(key)) {
+            renderWpaLeaderboard(wpaLbCache.get(key));
+            return;
+        }
+        list.innerHTML = `<p class="key-moments-empty">Loading…</p>`;
+        try {
+            const qs = new URLSearchParams({ format: fmt, mode: wpaLbMode, metric: wpaMetric, competition: comp, year });
+            const res = await fetch(`/api/wpa/leaderboard?${qs}`);
+            const data = await res.json();
+            if (!res.ok || data.error) {
+                list.innerHTML = `<p class="key-moments-empty">${escHtml(data.error || "Leaderboard unavailable.")}</p>`;
+                return;
+            }
+            wpaLbCache.set(key, data);
+            // Only paint if the selection hasn't moved on while this was in flight.
+            if (wpaLbSelection().key === key) renderWpaLeaderboard(data);
+        } catch (err) {
+            console.error("Failed to fetch WPA leaderboard", err);
+            list.innerHTML = `<p class="key-moments-empty">Leaderboard unavailable.</p>`;
+        }
+    }
+
+    on("wpa-lb-format", "change", loadWpaLeaderboard);
+    on("wpa-lb-competition", "change", loadWpaLeaderboard);
+    on("wpa-lb-year", "change", loadWpaLeaderboard);
+    document.getElementById("wpa-lb-tabs").addEventListener("click", (e) => {
+        const btn = e.target.closest(".mc-subtab");
+        if (!btn) return;
+        wpaLbMode = btn.dataset.wpaMode;
+        document.querySelectorAll("#wpa-lb-tabs .mc-subtab")
+            .forEach(b => b.classList.toggle("active", b === btn));
+        loadWpaLeaderboard();
+    });
+    // Raw / leverage-adjusted: re-renders both cards. The match card re-renders from the
+    // ball-by-ball cache (the payload carries both values), so only the leaderboard refetches.
+    document.getElementById("wpa-metric-tabs").addEventListener("click", (e) => {
+        const btn = e.target.closest(".mc-subtab");
+        if (!btn || btn.dataset.wpaMetric === wpaMetric) return;
+        wpaMetric = btn.dataset.wpaMetric;
+        document.querySelectorAll("#wpa-metric-tabs .mc-subtab")
+            .forEach(b => b.classList.toggle("active", b === btn));
+        document.getElementById("wpa-lb-subtitle").textContent = wpaMetric === "wpa_li"
+            ? "Chasing batters ranked by leverage-adjusted WPA"
+            : "Chasing batters ranked by Win Probability Added";
+        if (explorerMode === "wpa") {
+            renderSelectedMatch();
+            loadWpaLeaderboard();
+        }
+    });
+
     // In MC mode the shared match dropdown pre-fills the simulator form only — the defending
     // side (bats first) as Team A, the chasing side as Team B. It never runs the sim; that's
     // strictly a "Run Simulation" button action. syncMcPanelToSelection reflects whatever is
@@ -1400,6 +1773,14 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("explorer-bbb").style.display = explorerMode === "bbb" ? "block" : "none";
         document.getElementById("explorer-lineups").style.display = explorerMode === "lineups" ? "block" : "none";
         document.getElementById("explorer-mc").style.display = explorerMode === "mc" ? "block" : "none";
+        document.getElementById("explorer-wpa").style.display = explorerMode === "wpa" ? "block" : "none";
+        document.getElementById("explorer-odds").style.display = explorerMode === "odds" ? "block" : "none";
+        if (explorerMode === "wpa") {
+            // Default the all-time table to the selected match's format, else the format filter.
+            const fmt = matchSelect.options[matchSelect.selectedIndex]?.dataset.format || explFilterFormat.value;
+            if (fmt) document.getElementById("wpa-lb-format").value = fmt;
+            loadWpaLeaderboard();
+        }
         // Any existing MC results/histogram stay exactly as they were — switching modes never
         // re-runs a sim. Chart.js miscalculates canvas size while its container is display:none,
         // so nudge it to remeasure now that the panel is visible again.
@@ -2294,8 +2675,184 @@ document.addEventListener("DOMContentLoaded", () => {
         // Fires alongside the state fetch below rather than after it — an independent panel,
         // no reason to make the user wait for both sequentially.
         loadLiveSquadPreview(g);
+        loadLiveOdds(g);
 
         await refreshLiveState(g);
+    }
+
+    // --------------------------------------------------
+    // Pre-game odds chart: Betfair vs model, both sides, 48h before the start
+    // (/api/odds/history, recorded by scripts/run_odds_recorder.py)
+    // --------------------------------------------------
+    let liveOddsChart = null;
+    // Colour = team, line style = source. Dataviz default categorical slots 1-2 (dark-mode
+    // steps) -- fixed, rather than franchise colours, so the two sides can never collide.
+    const ODDS_SIDE_COLORS = ["#3987e5", "#d95926"];
+    const NICE_ODDS_TICKS = [1.01, 1.1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7, 10, 15, 20, 30, 50, 100];
+    const probToOdds = (p) => (p != null && p > 0 ? 1 / p : null);
+    const fmtOdds = (o) => (o == null ? "–" : o.toFixed(2));
+    function legendLineIcon(color, dashed) {
+        const c = document.createElement("canvas");
+        c.width = 30; c.height = 10;
+        const x = c.getContext("2d");
+        x.strokeStyle = color; x.lineWidth = 2; x.setLineDash(dashed ? [6, 4] : []);
+        x.beginPath(); x.moveTo(0, 5); x.lineTo(30, 5); x.stroke();
+        return c;
+    }
+
+    async function loadLiveOdds(g) {
+        const card = document.getElementById("live-odds-card");
+        const summary = document.getElementById("live-odds-summary");
+        const note = document.getElementById("live-odds-note");
+        const wrap = document.getElementById("live-odds-chart-wrap");
+        const sub = document.getElementById("live-odds-sub");
+        if (liveOddsChart) { liveOddsChart.destroy(); liveOddsChart = null; }
+        summary.innerHTML = ""; note.textContent = ""; sub.textContent = "";
+        wrap.style.display = "none";
+        card.style.display = "block";
+        const params = new URLSearchParams({
+            team_a: g.team_a, team_b: g.team_b, format: g.format, start_time: g.start_time || "",
+        });
+        try {
+            const res = await fetch(`/api/odds/history?${params}`);
+            const data = await res.json();
+            if (selectedLiveGame !== g) return;  // user picked another game meanwhile
+            if (data.error) { summary.innerHTML = `<div class="live-odds-empty">${escHtml(data.error)}</div>`; return; }
+            if (!data.available) {
+                summary.innerHTML = `<div class="live-odds-empty">No odds recorded yet — start the recorder (<code>py scripts/run_odds_recorder.py</code>).</div>`;
+                return;
+            }
+            if (!data.market || !data.points.length) {
+                summary.innerHTML = `<div class="live-odds-empty">No Betfair market recorded for this fixture. The recorder only covers markets listed on Betfair while it was running.</div>`;
+                return;
+            }
+            renderLiveOdds(g, data);
+        } catch (e) {
+            console.error("Failed to fetch odds history", e);
+            summary.innerHTML = `<div class="live-odds-empty">Failed to load odds history.</div>`;
+        }
+    }
+
+    function renderLiveOdds(g, data) {
+        const m = data.market;
+        const pts = data.points;
+        const start = new Date(m.market_start).getTime();
+        const hoursTo = (ts) => (new Date(ts).getTime() - start) / 3.6e6;
+        const names = [g.team_a, g.team_b];
+        const hasModel = pts.some(p => p.model_prob_a != null);
+
+        // Each series is a step line: a recorded price holds until the next point.
+        const series = (fn) => pts.map(p => ({ x: hoursTo(p.ts), y: fn(p), p }));
+        const mk = (label, color, data, dashed) => ({
+            label, data, borderColor: color, backgroundColor: color,
+            borderWidth: 2, borderDash: dashed ? [6, 4] : [], stepped: "after",
+            pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 8, spanGaps: false,
+        });
+        const datasets = [
+            mk(`${names[0]} · Betfair`, ODDS_SIDE_COLORS[0], series(p => probToOdds(p.market_prob_a)), false),
+            mk(`${names[1]} · Betfair`, ODDS_SIDE_COLORS[1], series(p => probToOdds(p.market_prob_a == null ? null : 1 - p.market_prob_a)), false),
+        ];
+        if (hasModel) {
+            datasets.push(
+                mk(`${names[0]} · Model`, ODDS_SIDE_COLORS[0], series(p => probToOdds(p.model_prob_a)), true),
+                mk(`${names[1]} · Model`, ODDS_SIDE_COLORS[1], series(p => probToOdds(p.model_prob_a == null ? null : 1 - p.model_prob_a)), true),
+            );
+        }
+
+        // Summary: latest price, or the closing line once the market has gone in-play.
+        const last = pts[pts.length - 1];
+        const closed = g.state !== "pre" && m.last_open_ts && Date.now() - new Date(m.last_open_ts).getTime() > 5 * 60e3;
+        const mA = last.market_prob_a, modA = last.model_prob_a;
+        const row = (i, mp, modp, back, lay) => `
+            <tr>
+                <td><span class="live-odds-swatch" style="background:${ODDS_SIDE_COLORS[i]}"></span>${escHtml(names[i])}</td>
+                <td><span class="odds-main">${fmtOdds(probToOdds(mp))}</span> <span class="odds-sub">${mp == null ? "" : (mp * 100).toFixed(1) + "%"}</span></td>
+                <td class="odds-sub">${fmtOdds(back)} / ${fmtOdds(lay)}</td>
+                <td><span class="odds-main">${fmtOdds(probToOdds(modp))}</span> <span class="odds-sub">${modp == null ? "" : (modp * 100).toFixed(1) + "%"}</span></td>
+            </tr>`;
+        document.getElementById("live-odds-summary").innerHTML = `
+            <table class="live-odds-table">
+                <thead><tr><th>${closed ? "Closing" : "Latest"}</th><th>Betfair (fair)</th><th>Back / Lay</th><th>Model</th></tr></thead>
+                <tbody>
+                    ${row(0, mA, modA, last.a_back, last.a_lay)}
+                    ${row(1, mA == null ? null : 1 - mA, modA == null ? null : 1 - modA, last.b_back, last.b_lay)}
+                </tbody>
+            </table>`;
+        const startLocal = new Date(start).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+        document.getElementById("live-odds-sub").textContent = `${m.event_name} · ${m.competition || ""} · starts ${startLocal}`;
+        document.getElementById("live-odds-note").textContent =
+            "Betfair line = fair odds from the back/lay midpoint with the margin removed. " +
+            (hasModel
+                ? "Model line = pre-match model (team Elo + venue, toss unknown); it only moves when ratings are retrained."
+                : "Model not shown — one or both Betfair teams couldn't be matched to this format's ratings.");
+
+        const wrap = document.getElementById("live-odds-chart-wrap");
+        wrap.style.display = "block";
+        const xMax = Math.max(0, hoursTo(last.ts));
+        const ctx = document.getElementById("live-odds-chart").getContext("2d");
+        liveOddsChart = new Chart(ctx, {
+            type: "line",
+            data: { datasets },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                parsing: { xAxisKey: "x", yAxisKey: "y" },
+                interaction: { mode: "index", intersect: false },
+                scales: {
+                    x: {
+                        type: "linear", min: -48, max: xMax,
+                        grid: { color: "rgba(255, 255, 255, 0.04)" },
+                        ticks: { color: "#94a3b8", stepSize: 6, callback: (v) => (v === 0 ? "Start" : `${v}h`) },
+                        title: { display: true, text: "Hours to scheduled start", color: "#7c8db0" },
+                    },
+                    y: {
+                        type: "logarithmic",
+                        grid: { color: "rgba(255, 255, 255, 0.04)" },
+                        ticks: { color: "#94a3b8", callback: (v) => Number(v).toFixed(2) },
+                        afterBuildTicks: (scale) => {
+                            const t = NICE_ODDS_TICKS.filter(v => v >= scale.min && v <= scale.max);
+                            if (t.length >= 2) scale.ticks = t.map(v => ({ value: v }));
+                        },
+                        title: { display: true, text: "Decimal odds (log scale)", color: "#7c8db0" },
+                    },
+                },
+                plugins: {
+                    // Legend icons are drawn line samples so they carry each dataset's dash
+                    // (solid = Betfair, dashed = model) -- Chart.js's own boxes are always solid.
+                    legend: {
+                        labels: {
+                            color: "#cbd5e1", usePointStyle: true, pointStyleWidth: 36, padding: 16,
+                            generateLabels: (chart) => Chart.defaults.plugins.legend.labels.generateLabels(chart).map(l => {
+                                const ds = chart.data.datasets[l.datasetIndex];
+                                return { ...l, pointStyle: legendLineIcon(ds.borderColor, ds.borderDash.length > 0) };
+                            }),
+                        },
+                    },
+                    tooltip: {
+                        callbacks: {
+                            title: (items) => {
+                                const p = items[0].raw.p;
+                                const h = items[0].raw.x;
+                                const when = new Date(p.ts).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+                                return `${h >= 0 ? "+" : "−"}${Math.abs(h).toFixed(1)}h · ${when}`;
+                            },
+                            label: (c) => {
+                                const p = c.raw.p;
+                                const isA = c.datasetIndex % 2 === 0;
+                                const isBetfair = c.datasetIndex < 2;
+                                let s = `${c.dataset.label}: ${fmtOdds(c.parsed.y)}`;
+                                if (isBetfair) s += `  (back ${fmtOdds(isA ? p.a_back : p.b_back)} / lay ${fmtOdds(isA ? p.a_lay : p.b_lay)})`;
+                                return s;
+                            },
+                            footer: (items) => {
+                                const p = items[0].raw.p;
+                                return `Matched £${Math.round(p.total_matched || 0).toLocaleString("en-GB")}` + (p.status !== "OPEN" ? ` · ${p.status}` : "");
+                            },
+                        },
+                    },
+                },
+            },
+        });
     }
 
     // Fetches and renders /api/live/state for `g` at the currently-selected rating source.
@@ -2934,11 +3491,61 @@ document.addEventListener("DOMContentLoaded", () => {
     const signedPct = (frac) => (Number(frac) >= 0 ? "+" : "−") + (Math.abs(Number(frac) || 0) * 100).toFixed(1) + "%";
     const pnlClass = (v) => (Number(v) >= 0 ? "bet-pos" : "bet-neg");
 
+    // Betting test periods (src/betting/betting_periods.py). null = the active period.
+    let selectedBetPeriod = null;
+    let betPeriods = [];
+
+    const periodLabel = (p) => /^period\s*\d+/i.test(p.name || "") ? p.name : `Period ${p.id} — ${p.name || ""}`;
+    const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "—";
+
+    async function loadBetPeriods() {
+        const res = await fetch("/api/betting/periods");
+        const data = await res.json();
+        if (data.error) { showToast(data.error, "error"); return; }
+        betPeriods = data.periods || [];
+        if (selectedBetPeriod !== null && !betPeriods.some(p => !p.active && p.id === selectedBetPeriod)) {
+            selectedBetPeriod = null;
+        }
+        const sel = document.getElementById("bet-period-select");
+        if (sel) {
+            sel.innerHTML = betPeriods.map(p =>
+                `<option value="${p.active ? "" : p.id}">${escHtml(periodLabel(p))}${p.active ? " (active)" : ""}</option>`
+            ).join("");
+            sel.value = selectedBetPeriod === null ? "" : String(selectedBetPeriod);
+        }
+        renderPeriodMeta();
+    }
+
+    function renderPeriodMeta() {
+        const el = document.getElementById("bet-period-meta");
+        if (!el) return;
+        const p = betPeriods.find(x => selectedBetPeriod === null ? x.active : (!x.active && x.id === selectedBetPeriod));
+        if (!p) { el.textContent = ""; return; }
+        const started = fmtDate(p.started_at || p.first_bet_at);
+        const span = p.active ? `Started ${started}` : `${started} → ${fmtDate(p.ended_at)}`;
+        const git = p.git && p.git.commit ? ` · model commit <code>${escHtml(p.git.commit)}</code>${p.git.dirty ? " (+ uncommitted changes)" : ""}` : "";
+        const rules = p.rules
+            ? ` · edge cap ${p.rules.max_edge == null ? "none" : (p.rules.max_edge * 100).toFixed(0) + "%"} · sizing: ${escHtml(p.rules.sizing || "—")} · P&amp;L ${escHtml(p.rules.pnl_basis || "—")}`
+            : "";
+        el.innerHTML = `<span class="bet-period-tag ${p.active ? "" : "archived"}">${p.active ? "Active" : "Archived"}</span> `
+            + `${span} · starting bankroll ${money(p.starting_bankroll)}${git}${rules}`
+            + (p.notes ? `<br>${escHtml(p.notes)}` : "");
+    }
+
+    // Men's / women's books (separate bankrolls per gender's models). "" = combined.
+    let selectedBetBook = "";
+
     async function loadBetting() {
+        loadUpcoming();
         try {
+            await loadBetPeriods();
+            const params = new URLSearchParams();
+            if (selectedBetPeriod !== null) params.set("period", selectedBetPeriod);
+            if (selectedBetBook) params.set("book", selectedBetBook);
+            const q = params.toString() ? `?${params}` : "";
             const [summaryRes, betsRes] = await Promise.all([
-                fetch("/api/betting/summary"),
-                fetch("/api/betting/bets"),
+                fetch("/api/betting/summary" + q),
+                fetch("/api/betting/bets" + q),
             ]);
             const summary = await summaryRes.json();
             const betsPayload = await betsRes.json();
@@ -2946,6 +3553,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (betsPayload.error) { showToast(betsPayload.error, "error"); return; }
 
             renderBettingSummary(summary);
+            renderFormatBreakdown(summary.by_format || []);
             renderBetLedger(betsPayload.bets || []);
             renderBankrollCurve(betsPayload.bets || [], betsPayload.starting_bankroll || 1000);
         } catch (e) {
@@ -2953,6 +3561,177 @@ document.addEventListener("DOMContentLoaded", () => {
             showToast("Could not load betting data.", "error");
         }
     }
+
+    document.querySelectorAll("#bet-book-tabs .mc-subtab").forEach(btn =>
+        btn.addEventListener("click", () => {
+            selectedBetBook = btn.dataset.book || "";
+            document.querySelectorAll("#bet-book-tabs .mc-subtab").forEach(b => {
+                b.classList.toggle("active", b === btn);
+                b.setAttribute("aria-pressed", String(b === btn));
+            });
+            loadBetting();
+        }));
+
+    const fmtLabel = (f) => (FORMATS[f] && FORMATS[f].label) || String(f || "").toUpperCase();
+    const bookLabel = (b) => b === "women" ? "Women's" : b === "men" ? "Men's" : "—";
+
+    function renderFormatBreakdown(rows) {
+        const body = document.getElementById("bet-format-body");
+        if (!body) return;
+        if (!rows.length) {
+            body.innerHTML = `<tr><td colspan="9" class="bet-empty">No settled bets yet.</td></tr>`;
+            return;
+        }
+        body.innerHTML = rows.map(r => {
+            const better = r.brier_model < r.brier_market;
+            return `<tr>
+                <td>${escHtml(fmtLabel(r.format))}</td>
+                <td>${bookLabel(r.book)}</td>
+                <td class="num">${r.settled}</td>
+                <td class="num">${r.wins}–${r.losses}</td>
+                <td class="num">${money(r.staked)}</td>
+                <td class="num ${pnlClass(r.pnl)}">${signedMoney(r.pnl)}</td>
+                <td class="num ${pnlClass(r.roi_pct)}">${(r.roi_pct >= 0 ? "+" : "−") + Math.abs(r.roi_pct).toFixed(1)}%</td>
+                <td class="num ${better ? "bet-pos" : "bet-neg"}">${Number(r.brier_model).toFixed(3)}</td>
+                <td class="num">${Number(r.brier_market).toFixed(3)}</td>
+            </tr>`;
+        }).join("");
+    }
+
+    // ---- Upcoming eligible fixtures (match-time betting) ----
+    const fmtTime = (iso) => new Date(iso).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    const fmtCountdown = (mins) => {
+        if (mins <= 0) return "started";
+        const h = Math.floor(mins / 60), m = Math.round(mins % 60);
+        return h ? `in ${h}h ${m}m` : `in ${m}m`;
+    };
+    const DECISION_LABELS = {
+        no_value: "No bet: no edge",
+        edge_rejected: "No bet: edge over 10%",
+        no_xi: "No bet: XIs not found",
+        xi_low_confidence: "No bet: XIs mostly unrated",
+        no_bankroll: "No bet: bankroll empty",
+        no_prices: "No bet: no prices",
+        unmatched: "No bet: teams not rated",
+        duplicate: "Already bet",
+    };
+
+    function upcomingStatus(f) {
+        if (f.status === "bet") {
+            const d = f.decision || {};
+            return `<span class="bet-status bet">Bet: ${escHtml(d.bet_on)} £${Number(d.stake || 0).toFixed(2)}</span>`
+                + `<span class="bet-status-detail">${escHtml(d.detail || "")}</span>`;
+        }
+        if (f.decision) {
+            return `<span class="bet-status ${escHtml(f.status)}">${escHtml(DECISION_LABELS[f.status] || f.status)}</span>`
+                + `<span class="bet-status-detail">${escHtml(f.decision.detail || "")}</span>`;
+        }
+        if (f.status === "toss_window") return `<span class="bet-status deciding">Toss window: checking for XIs every 15s</span>`;
+        if (f.status === "started") return `<span class="bet-status">Started, no decision</span>`;
+        return `<span class="bet-status">Watching for team news</span>`;
+    }
+
+    async function loadUpcoming() {
+        const body = document.getElementById("bet-upcoming-body");
+        if (!body) return;
+        try {
+            const res = await fetch("/api/betting/upcoming");
+            const data = await res.json();
+            if (data.error) { body.innerHTML = `<tr><td colspan="9" class="bet-empty">${escHtml(data.error)}</td></tr>`; return; }
+            const fixtures = data.fixtures || [];
+            const count = document.getElementById("bet-upcoming-count");
+            if (count) count.textContent = fixtures.length ? String(fixtures.length) : "";
+            if (!fixtures.length) {
+                body.innerHTML = `<tr><td colspan="9" class="bet-empty">No eligible fixtures in the next 24 hours.</td></tr>`;
+                return;
+            }
+            const pct = (p) => p == null ? "—" : (p * 100).toFixed(1) + "%";
+            const xiList = (xi) => (xi || []).map(p =>
+                `<li>${escHtml(p.name)} <span class="u-text-muted">${Math.round((p.share || 0) * 100)}%</span></li>`).join("");
+            const predXi = (f) => {
+                const px = f.pred_xi;
+                if (!px) return "";
+                const src = px.source_a === "squad" && px.source_b === "squad" ? "from announced squads" : "from recent selection";
+                return `<details class="bet-xi"><summary>Predicted XIs <span class="u-text-muted">(${src})</span></summary>
+                    <div class="bet-xi-cols">
+                        <div><strong>${escHtml(f.runner_a)}</strong><ol>${xiList(px.xi_a)}</ol></div>
+                        <div><strong>${escHtml(f.runner_b)}</strong><ol>${xiList(px.xi_b)}</ol></div>
+                    </div>
+                    <p class="u-text-muted">% = share of the side's recent XIs this player was in.</p></details>`;
+            };
+            body.innerHTML = fixtures.map(f => `<tr>
+                <td>${escHtml(fmtTime(f.start))}<span class="bet-countdown">${fmtCountdown(f.minutes_to_start)}</span></td>
+                <td><span class="match-cell">${escHtml(f.match)}</span>${predXi(f)}</td>
+                <td>${escHtml(f.competition || f.eligibility)}<span class="bet-countdown">${escHtml(fmtLabel(f.format))}</span></td>
+                <td>${bookLabel(f.book)}</td>
+                <td class="num">${f.back_a ? Number(f.back_a).toFixed(2) : "—"} / ${f.back_b ? Number(f.back_b).toFixed(2) : "—"}</td>
+                <td class="num">${pct(f.fair_prob_a)}</td>
+                <td class="num">${pct(f.model_prob_a)}</td>
+                <td class="num">${pct(f.pred_xi ? f.pred_xi.model_prob_a : null)}</td>
+                <td>${upcomingStatus(f)}</td>
+            </tr>`).join("");
+        } catch (e) {
+            console.error(e);
+            body.innerHTML = `<tr><td colspan="9" class="bet-empty">Could not load upcoming fixtures.</td></tr>`;
+        }
+    }
+
+    // Keep the panel's countdowns and decisions current while the Betting tab is open.
+    setInterval(() => {
+        const tab = document.getElementById("tab-betting");
+        if (tab && tab.classList.contains("active") && !document.hidden) loadUpcoming();
+    }, 60000);
+
+    on("bet-period-select", "change", (e) => {
+        selectedBetPeriod = e.target.value === "" ? null : parseInt(e.target.value, 10);
+        loadBetting();
+    });
+
+    const toggleBetPeriodForm = (show) => {
+        const form = document.getElementById("bet-period-form");
+        const btn = document.getElementById("bet-period-new-btn");
+        if (!form || !btn) return;
+        form.style.display = show ? "" : "none";
+        btn.setAttribute("aria-expanded", String(show));
+        if (show) document.getElementById("bet-period-name").focus();
+    };
+    on("bet-period-new-btn", "click", () => {
+        const form = document.getElementById("bet-period-form");
+        toggleBetPeriodForm(form && form.style.display === "none");
+    });
+    on("bet-period-cancel", "click", () => toggleBetPeriodForm(false));
+
+    on("bet-period-form", "submit", async (e) => {
+        e.preventDefault();
+        const name = document.getElementById("bet-period-name").value.trim();
+        const notes = document.getElementById("bet-period-notes").value.trim();
+        const startingBankroll = parseFloat(document.getElementById("bet-period-bankroll").value) || 1000;
+        const active = betPeriods.find(p => p.active);
+        if (!name) { showToast("Give the new period a name.", "error"); return; }
+        if (!confirm(`Archive "${active ? periodLabel(active) : "the current period"}" and start "${name}" with ${money(startingBankroll)}?`)) return;
+
+        const btn = document.getElementById("bet-period-submit");
+        btn.disabled = true;
+        try {
+            const res = await fetch("/api/betting/periods", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name, notes, starting_bankroll: startingBankroll }),
+            });
+            const data = await res.json();
+            if (data.error) { showToast(data.error, "error"); return; }
+            selectedBetPeriod = null;
+            document.getElementById("bet-period-form").reset();
+            toggleBetPeriodForm(false);
+            await loadBetting();
+            showToast(`Started ${periodLabel(data.active)}.`, "success");
+        } catch (err) {
+            console.error(err);
+            showToast("Could not start a new period.", "error");
+        } finally {
+            btn.disabled = false;
+        }
+    });
 
     function renderBettingSummary(s) {
         const set = (id, text, cls) => {
@@ -3007,8 +3786,11 @@ document.addEventListener("DOMContentLoaded", () => {
             .slice()
             .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
 
+        // Built from P&L rather than each row's bankroll_after: rows track their OWN book's
+        // balance, so the combined view must sum across books itself.
         const labels = ["Start", ...settled.map((_, i) => String(i + 1))];
-        const data = [startingBankroll, ...settled.map(b => b.bankroll_after)];
+        let running = Number(startingBankroll);
+        const data = [running, ...settled.map(b => (running = Math.round((running + Number(b.pnl || 0)) * 100) / 100))];
 
         if (betEquityChart) betEquityChart.destroy();
         const ctx = document.getElementById("bet-equity-chart").getContext("2d");
@@ -3072,7 +3854,7 @@ document.addEventListener("DOMContentLoaded", () => {
             hours_ahead: parseInt(document.getElementById("scan-hours").value, 10) || 48,
             threshold: (parseFloat(document.getElementById("scan-edge").value) || 3) / 100,
             kelly_fraction: parseFloat(document.getElementById("scan-kelly").value) || 0.25,
-            bankroll: parseFloat(document.getElementById("scan-bankroll").value) || 1000,
+            // no bankroll: the server sizes stakes off the active period's live bankroll
         };
 
         btn.disabled = true;
@@ -3106,12 +3888,14 @@ document.addEventListener("DOMContentLoaded", () => {
         const status = document.getElementById("betting-scan-status");
         if (!body) return;
         if (!results.length) {
-            body.innerHTML = `<tr><td colspan="7" class="bet-empty">No upcoming events matched, or no value found.</td></tr>`;
+            body.innerHTML = `<tr><td colspan="8" class="bet-empty">No upcoming events matched.</td></tr>`;
             if (status) status.textContent = "";
             return;
         }
         const valueCount = results.filter(r => r.is_value_a || r.is_value_b).length;
-        if (status) status.textContent = `${results.length} match${results.length === 1 ? "" : "es"} scanned · ${valueCount} value bet${valueCount === 1 ? "" : "s"} found (paper bets logged).`;
+        const rejectedCount = results.filter(r => r.edge_rejected_a || r.edge_rejected_b).length;
+        if (status) status.textContent = `${results.length} match${results.length === 1 ? "" : "es"} scanned · ${valueCount} with value at team-Elo prices (preview: nothing logged)`
+            + (rejectedCount ? ` · ${rejectedCount} rejected (claimed edge over 10%)` : "") + ".";
 
         body.innerHTML = results.map(r => {
             // Show whichever side carries the larger edge (mirrors the CLI summary table).
@@ -3124,6 +3908,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return `<tr class="${isValue ? "bet-value-row" : ""}">
                 <td><span class="match-cell">${escHtml(r.team_a)} v ${escHtml(r.team_b)}</span></td>
                 <td><span class="bet-fmt">${escHtml(String(r.format || "").toUpperCase())}</span></td>
+                <td>${r.eligibility ? escHtml(r.eligibility) : '<span class="u-text-muted">No</span>'}</td>
                 <td class="num">${(modelP * 100).toFixed(1)}%</td>
                 <td class="num">${(fairP * 100).toFixed(1)}%</td>
                 <td class="num ${pnlClass(edge)}">${signedPct(edge)}</td>

@@ -1037,6 +1037,17 @@ select option {
     gap: 15px;
 }
 
+/* Batter Impact all-time table: format / competition / year filters */
+.wpa-lb-filters {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 15px;
+}
+
+@media (max-width: 640px) {
+    .wpa-lb-filters { grid-template-columns: 1fr; }
+}
+
 .ci-container {
     width: 100%;
     background: rgba(255, 255, 255, 0.03);
@@ -1425,6 +1436,57 @@ select option {
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     cursor: help;
+}
+
+/* Batter Impact (WPA) rows: rank | name + detail line | signed WPA */
+.leaderboard-item.wpa-item {
+    grid-template-columns: 22px 1fr auto;
+}
+
+.wpa-name-block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* Wraps rather than truncating -- the match context is the point of the all-time rows. */
+.wpa-detail {
+    font-size: 0.72rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+
+.wpa-item[title] { cursor: help; }
+
+.wpa-value {
+    font-size: 0.92rem;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.wpa-value-pos { color: #10b981; }
+.wpa-value-neg { color: #f43f5e; }
+
+/* Raw / leverage-adjusted toggle above both Batter Impact cards */
+.wpa-metric-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 15px;
+}
+
+.wpa-metric-bar .mc-subtabs { margin: 0; flex-wrap: wrap; }
+
+.wpa-extras-item .leaderboard-name { color: var(--text-secondary); font-style: italic; }
+
+.wpa-footnote {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-top: 10px;
 }
 
 .leaderboard-se {
@@ -1968,6 +2030,26 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
     padding: 14px 16px 16px;
     margin-bottom: 16px;
 }
+/* Pre-game odds chart (Live Games detail) */
+.live-odds-card {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 14px 16px 16px;
+    margin-top: 16px;
+}
+.live-odds-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.live-odds-head .mc-hist-title { margin: 0; }
+.live-odds-chart-wrap { position: relative; height: 280px; margin-top: 10px; }
+#live-odds-summary { overflow-x: auto; }
+.live-odds-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.85rem; }
+.live-odds-table th { color: var(--text-muted); font-weight: 500; text-align: right; padding: 4px 8px; }
+.live-odds-table th:first-child, .live-odds-table td:first-child { text-align: left; }
+.live-odds-table td { padding: 5px 8px; text-align: right; border-top: 1px solid var(--card-border); font-variant-numeric: tabular-nums; }
+.live-odds-table .odds-main { color: var(--text-primary); font-weight: 600; }
+.live-odds-table .odds-sub { color: var(--text-muted); font-size: 0.78rem; }
+.live-odds-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: middle; }
+.live-odds-empty { color: var(--text-secondary); font-size: 0.85rem; padding: 10px 0 2px; }
 .live-first-innings .projection-display-container { margin-bottom: 10px; }
 .live-first-innings .projection-value { font-size: 2.6rem; }
 .live-first-innings .metrics-grid { margin-top: 0; }
@@ -2347,6 +2429,71 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
     width: 100%;
     overflow-x: auto;   /* wide table scrolls inside its own container, never the page */
 }
+
+/* Betting-period selector bar (dashboard top) */
+.bet-period-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px 16px;
+}
+.bet-period-select { flex: 1 1 260px; margin: 0; }
+.bet-period-meta { margin: 10px 0 0; line-height: 1.5; }
+.bet-period-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.bet-period-tag {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    background: rgba(52, 211, 153, 0.15);
+    color: #34d399;
+}
+.bet-period-tag.archived { background: rgba(148, 163, 184, 0.15); color: #94a3b8; }
+.bet-book-tabs { margin: 0; }
+
+/* Upcoming eligible fixtures (match-time betting) */
+.bet-upcoming-count {
+    display: inline-block;
+    min-width: 1.6em;
+    padding: 0 7px;
+    margin-left: 6px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    vertical-align: middle;
+    text-align: center;
+    background: rgba(0, 242, 254, 0.15);
+    color: #00f2fe;
+}
+.bet-upcoming-count:empty { display: none; }
+.bet-countdown { display: block; font-size: 0.75rem; color: var(--text-muted); }
+.bet-status {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    white-space: nowrap;
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+}
+.bet-status.deciding { background: rgba(251, 191, 36, 0.16); color: #fbbf24; }
+.bet-status.bet { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+.bet-status.no_xi,
+.bet-status.xi_low_confidence,
+.bet-status.edge_rejected,
+.bet-status.unmatched,
+.bet-status.no_prices,
+.bet-status.no_bankroll { background: rgba(248, 113, 113, 0.14); color: #f87171; }
+.bet-xi { margin-top: 6px; font-size: 0.8rem; }
+.bet-xi summary { cursor: pointer; color: var(--text-secondary); }
+.bet-xi-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 6px; }
+.bet-xi ol { margin: 4px 0 0; padding-left: 20px; }
+.bet-xi p { margin: 6px 0 0; font-size: 0.72rem; }
+.bet-status-detail { display: block; margin-top: 3px; font-size: 0.72rem; color: var(--text-muted); max-width: 320px; }
 
 .bet-table {
     width: 100%;

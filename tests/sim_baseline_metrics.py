@@ -98,10 +98,15 @@ def build_frame(format_type: str, source: str = rating_source.DEFAULT_RATING_SOU
     return build_training_frame(deliveries, player_elo_df, venue_df, format_type=format_type)
 
 
-def evaluate_sim_model(format_type: str, source: str = rating_source.DEFAULT_RATING_SOURCE) -> dict:
-    """Genuine OOF log-loss for both stages, using each match's HELD-OUT fold model."""
+def evaluate_sim_model(format_type: str, source: str = rating_source.DEFAULT_RATING_SOURCE,
+                       model_dir=None) -> dict:
+    """Genuine OOF log-loss for both stages, using each match's HELD-OUT fold model.
+
+    model_dir: additive, default None (production path, unchanged). When set, the pickle is read
+    from that directory -- scripts/refit_and_gate.py scores a refit CANDIDATE with this gate."""
     suffix = "" if source == rating_source.DEFAULT_RATING_SOURCE else f"_{source}"
-    cache_path = PROJECT_ROOT / "data" / "processed" / f"{format_type}{suffix}_delivery_outcome_model.pkl"
+    base_dir = Path(model_dir) if model_dir is not None else PROJECT_ROOT / "data" / "processed"
+    cache_path = base_dir / f"{format_type}{suffix}_delivery_outcome_model.pkl"
     if not cache_path.exists():
         raise FileNotFoundError(f"No trained sim model at {cache_path} -- run retrain_full('{format_type}') "
                                 f"(or scripts/train_rating_source_models.py for a non-elo source) first.")
@@ -174,6 +179,17 @@ def generate_baseline(formats=("t20",)):
         json.dump(result, f, indent=2)
     print(f"\nWrote baseline to {BASELINE_PATH} (formats: {', '.join(result.keys() - {'tolerance'})})")
     return result
+
+
+def sim_baseline_failures(actual: dict, expected: dict, tolerance: dict) -> list:
+    """Same rule as check_against_baseline, as data: one message per breached limit ([] = pass)."""
+    failures = []
+    for key, tol_key in [("extras_log_loss", "extras_log_loss_max_increase"),
+                         ("legal_log_loss", "legal_log_loss_max_increase")]:
+        limit = expected[key] + tolerance[tol_key]
+        if actual[key] > limit:
+            failures.append(f"{key}: {actual[key]:.6f} > {limit:.6f} (baseline {expected[key]:.6f})")
+    return failures
 
 
 def check_against_baseline(formats=("t20",)):

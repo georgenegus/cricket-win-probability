@@ -9,11 +9,6 @@ from flask import Flask, jsonify, request
 from src.simulation.match_simulator import (
     extract_match_squads,
     simulate_match,
-    ATTACK_SIZE,
-    bowling_appearance_rates,
-    bowling_volume_rates,
-    bowler_volume_table,
-    frontline_bowl_sort_key,
 )
 from src.simulation.innings_simulator import simulate_innings
 from src.simulation.market_pricer import (
@@ -22,39 +17,47 @@ from src.simulation.market_pricer import (
 )
 import traceback
 
-from src.features.player_elo_engine import PlayerEloEngine, compute_effective_elo, get_match_squad_elo
+from src.features.player_elo_engine import compute_effective_elo, get_match_squad_elo
 from src.features import rating_source
 from src.features.icc_player_rating_engine import ICCPlayerRatingEngine
 from src.features.icc_team_rating_engine import ICCTeamRatingEngine
 from src.models.xgb_win_probability import XGBWinProbabilityModel
 from src.models.first_innings_predictor import FirstInningsPredictor
 from src.models.delivery_outcome_model import DeliveryOutcomeModel
-from src.data_processing.build_states import StateBuilder
+from src.analysis.batter_wpa import (
+    build_replay_states, compute_batter_wpa, load_leverage_norm, EXTRAS as WPA_EXTRAS,
+)
 from src.data_processing.load_data import CricketDataLoader
-from src.data_processing.format_spec import spec, classify_espn_event, ACTIVE_FORMATS
+from src.data_processing.format_spec import spec, classify_espn_event, ACTIVE_FORMATS, FRANCHISE_BRIDGE_TIERS
 from src.betting.live_scorecard import ESPNCricInfoScraper
 from src.betting.pre_match_predictor import PreMatchPredictor
 from src.betting.bet_tracker import BetTracker
+from src.betting import betting_periods, match_time_scanner
+from src.utils.lazy_format import LazyByFormat
 from src.betting.scanner import run_scanner
+from src.betting.odds_recorder import OddsStore, fixture_odds_payload
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
 # --------------------------------------------------
 # Global Model and Data Loading
 # --------------------------------------------------
-print("Initializing XGBoost Win Probability Models...")
-MODELS = {}
-for _fmt in ACTIVE_FORMATS:
-    MODELS[_fmt] = XGBWinProbabilityModel(format_type=_fmt)
-    MODELS[_fmt].fit(None, cache_path=f"data/processed/{_fmt}_xgb_models.pkl")
+# Every per-format model set and dataset below loads LAZILY -- the first time a request needs
+# that format -- and then stays cached (src/utils/lazy_format.py). Loading all six formats
+# eagerly at import cost ~9GB on this 7.7GB machine; now memory tracks the formats in use.
+def _load_fitted(model_cls, artifact_stem):
+    def _load(fmt):
+        model = model_cls(format_type=fmt)
+        model.fit(None, cache_path=f"data/processed/{fmt}_{artifact_stem}.pkl")
+        return model
+    return _load
 
-print("Initializing XGBoost First Innings Predictors...")
-FIRST_INNINGS_MODELS = {}
-for _fmt in ACTIVE_FORMATS:
-    FIRST_INNINGS_MODELS[_fmt] = FirstInningsPredictor(format_type=_fmt)
-    FIRST_INNINGS_MODELS[_fmt].fit(None, cache_path=f"data/processed/{_fmt}_first_innings_regressor.pkl")
 
-print("Initializing Delivery Outcome Models...")
+MODELS = LazyByFormat(_load_fitted(XGBWinProbabilityModel, "xgb_models"), ACTIVE_FORMATS,
+                      "win-probability model")
+FIRST_INNINGS_MODELS = LazyByFormat(_load_fitted(FirstInningsPredictor, "first_innings_regressor"),
+                                    ACTIVE_FORMATS, "first-innings model")
+
 # EXPERIMENTAL: od's per-ball model exists and passes its own delivery-level log-loss check
 # (sim_baseline_metrics.json's "od" entry), but tests/one-time/test_simulation_calibration.py
 # (innings-total MAE, win-prob agreement vs the XGB model, coverage, bias) is hardcoded to
@@ -64,10 +67,8 @@ print("Initializing Delivery Outcome Models...")
 # `"simulation_experimental": format_type == "od"` literals below) so the UI can warn users
 # rather than presenting it as equally trustworthy to T20/Hundred. t20w's delivery model went
 # through the same full training pipeline as t20's, so it does NOT carry this caveat.
-DELIVERY_MODELS = {}
-for _fmt in ACTIVE_FORMATS:
-    DELIVERY_MODELS[_fmt] = DeliveryOutcomeModel(format_type=_fmt)
-    DELIVERY_MODELS[_fmt].fit(None, cache_path=f"data/processed/{_fmt}_delivery_outcome_model.pkl")
+DELIVERY_MODELS = LazyByFormat(_load_fitted(DeliveryOutcomeModel, "delivery_outcome_model"),
+                               ACTIVE_FORMATS, "delivery-outcome model")
 
 # --------------------------------------------------
 # Rating-source-aware model accessor (rating_source_toggle_plan.md Phase 6)
@@ -97,7 +98,8 @@ def get_model(kind: str, format_type: str, source: str = rating_source.DEFAULT_R
     wrong should fail loudly, not serve a prediction off the wrong model."""
     eager_dict, model_cls, artifact_stem = _MODEL_KIND_INFO[kind]
     if source == rating_source.DEFAULT_RATING_SOURCE:
-        return eager_dict.get(format_type, eager_dict["t20"])
+        # Not .get(fmt, d["t20"]): that evaluates d["t20"] first and would load t20 every time.
+        return eager_dict[format_type] if format_type in eager_dict else eager_dict["t20"]
 
     if not rating_source.is_supported(format_type, source):
         raise ValueError(f"Rating source '{source}' has no model coverage for format '{format_type}'")
@@ -116,81 +118,94 @@ def get_model(kind: str, format_type: str, source: str = rating_source.DEFAULT_R
         _ICC_MODEL_CACHE[key] = model
     return _ICC_MODEL_CACHE[key]
 
-print("Loading datasets for matches explorer...")
-DELIVERIES_BY_FMT = {}
-for _fmt in ACTIVE_FORMATS:
-    print(f"  Loading {_fmt} deliveries...")
-    _loader = CricketDataLoader("data/raw", format_type=_fmt)
-    _df = _loader.load_all()
-    _df["format_type"] = _fmt
-    DELIVERIES_BY_FMT[_fmt] = _df
+# --------------------------------------------------
+# Deliveries + match catalog (lazy per format; catalog/venue averages cached on disk)
+# --------------------------------------------------
+def _load_deliveries(fmt):
+    _df = CricketDataLoader("data/raw", format_type=fmt).load_all()
+    _df["format_type"] = fmt
+    return _df
 
-deliveries = pd.concat(list(DELIVERIES_BY_FMT.values()), ignore_index=True)
 
-# Precompute match list for fast catalog retrievals.
-# NOTE: match_ids are NOT unique across formats — every Hundred match shares its id with a
-# T20 match — so the catalog is keyed by (match_id, format_type). Grouping/merging on
-# match_id alone would fuse the two and drop Hundred matches entirely.
-print("Precomputing match catalog...")
-agg_df = (
-    deliveries.groupby(["match_id", "innings", "format_type"])
-    .agg(runs=("total_runs", "sum"), team=("batting_team", "first"))
-    .reset_index()
-)
+# Full ball-by-ball deliveries: ~6M rows across the six formats, only needed for a match's
+# timeline (/api/match/<id>), so each format loads the first time one of its matches is opened.
+DELIVERIES_BY_FMT = LazyByFormat(_load_deliveries, ACTIVE_FORMATS, "deliveries")
 
-in1 = agg_df[agg_df["innings"] == 1]
-in2 = agg_df[agg_df["innings"] == 2]
-merged = pd.merge(in1, in2, on=["match_id", "format_type"], suffixes=("_1", "_2"))
+# The match catalog (/api/matches) and first-innings venue averages (/api/metadata) are needed
+# on every page load for every format but are tiny, so each format's are built from a 5-column
+# read of its deliveries parquet and cached to data/processed/<fmt>_app_catalog.json, keyed by
+# the input files' size + mtime -- rebuilt automatically after an import or retrain, otherwise
+# read straight from disk without touching the deliveries at all.
+_CATALOG_VERSION = 1
+_CATALOG_COLUMNS = ["match_id", "innings", "total_runs", "batting_team", "venue"]
 
-# Enrich the catalog with date + competition so the explorer can offer year/competition/team
-# filters. Metadata is per-format and match_ids collide across formats, so the lookup is keyed
-# by (match_id, format_type) — the same reason the catalog itself is.
-meta_frames = []
-for _fmt in ACTIVE_FORMATS:
-    _meta_path = f"data/processed/{_fmt}_match_metadata.parquet"
-    if os.path.exists(_meta_path):
-        _m = pd.read_parquet(_meta_path)
-        _cols = [c for c in ["match_id", "date", "competition"] if c in _m.columns]
-        _m = _m[_cols].copy()
-        _m["match_id"] = _m["match_id"].astype(str)
-        _m["format_type"] = _fmt
-        meta_frames.append(_m)
-match_meta = (
-    pd.concat(meta_frames, ignore_index=True).drop_duplicates(["match_id", "format_type"])
-    if meta_frames
-    else pd.DataFrame(columns=["match_id", "format_type", "date", "competition"])
-)
-merged["match_id"] = merged["match_id"].astype(str)
-merged = pd.merge(merged, match_meta, on=["match_id", "format_type"], how="left")
 
-# Pre-match team Elo lookup, keyed by (format, match_id) -> (team_1_elo, team_2_elo). These are
-# the ratings recorded immediately BEFORE each match was played (see elo_engine.py's
-# "Record pre-match Elo ratings" step), not each team's current/live rating — the catalog needs
-# the former so the explorer can show each side's true strength entering that specific match.
-match_team_elos = {}
-for _fmt in ACTIVE_FORMATS:
-    _elo_path = f"data/processed/{_fmt}_elo_ratings.parquet"
-    if os.path.exists(_elo_path):
-        _edf = pd.read_parquet(_elo_path)
-        if {"match_id", "team_1_elo", "team_2_elo"}.issubset(_edf.columns):
-            for _, _erow in _edf.iterrows():
-                match_team_elos[(_fmt, str(_erow["match_id"]))] = (
-                    round(float(_erow["team_1_elo"]), 1),
-                    round(float(_erow["team_2_elo"]), 1),
-                )
+def _catalog_inputs(fmt):
+    return [Path(f"data/processed/{fmt}_cricket_data.parquet"),
+            Path(f"data/processed/{fmt}_match_metadata.parquet"),
+            Path(f"data/processed/{fmt}_elo_ratings.parquet")]
 
-matches_list = []
-for _, row in merged.iterrows():
-    target = int(row["runs_1"] + 1)
-    chase_score = int(row["runs_2"])
-    fmt = str(row["format_type"])
-    mid = str(row["match_id"])
-    date_str = str(row["date"])[:10] if pd.notna(row.get("date")) else ""
-    year = date_str[:4] if len(date_str) >= 4 else ""
-    competition = str(row["competition"]) if pd.notna(row.get("competition")) else ""
-    defending_team_elo, chasing_team_elo = match_team_elos.get((fmt, mid), (None, None))
-    matches_list.append(
-        {
+
+def _file_signature(paths):
+    return [[p.name, p.stat().st_size, p.stat().st_mtime_ns] if p.exists() else [p.name, None, None]
+            for p in paths]
+
+
+def _pre_match_team_elos(fmt):
+    """{match_id: (team_1_elo, team_2_elo)} -- the ratings recorded immediately BEFORE each
+    match (elo_engine.py's "Record pre-match Elo ratings" step), not current ratings, so the
+    explorer shows each side's true strength entering that specific match."""
+    path = Path(f"data/processed/{fmt}_elo_ratings.parquet")
+    if not path.exists():
+        return {}
+    edf = pd.read_parquet(path)
+    if not {"match_id", "team_1_elo", "team_2_elo"}.issubset(edf.columns):
+        return {}
+    return {
+        str(mid): (round(float(e1), 1), round(float(e2), 1))
+        for mid, e1, e2 in zip(edf["match_id"], edf["team_1_elo"], edf["team_2_elo"])
+    }
+
+
+MATCH_TEAM_ELOS = LazyByFormat(_pre_match_team_elos, ACTIVE_FORMATS, "pre-match team Elos")
+
+
+def _build_format_catalog(fmt):
+    """One format's catalog rows + venue averages from a column subset of its deliveries.
+    NOTE: match_ids are NOT unique across formats (every Hundred match shares its id with a
+    T20 match), which is why the catalog is built and keyed per format."""
+    deliv_path = Path(f"data/processed/{fmt}_cricket_data.parquet")
+    if deliv_path.exists():
+        import pyarrow.parquet as pq
+        cols = [c for c in _CATALOG_COLUMNS if c in pq.ParquetFile(deliv_path).schema.names]
+        df = pd.read_parquet(deliv_path, columns=cols)
+    else:  # no parquet cache yet: the loader builds it from the raw YAMLs
+        df = DELIVERIES_BY_FMT[fmt]
+    venue_averages = compute_venue_averages(df)
+
+    agg = (df.groupby(["match_id", "innings"])
+             .agg(runs=("total_runs", "sum"), team=("batting_team", "first"))
+             .reset_index())
+    del df
+    m = pd.merge(agg[agg["innings"] == 1], agg[agg["innings"] == 2], on="match_id", suffixes=("_1", "_2"))
+    m["match_id"] = m["match_id"].astype(str)
+    meta_path = Path(f"data/processed/{fmt}_match_metadata.parquet")
+    if meta_path.exists():
+        meta = pd.read_parquet(meta_path)
+        meta = meta[[c for c in ["match_id", "date", "competition"] if c in meta.columns]].copy()
+        meta["match_id"] = meta["match_id"].astype(str)
+        m = pd.merge(m, meta.drop_duplicates("match_id"), on="match_id", how="left")
+    elos = MATCH_TEAM_ELOS[fmt]
+
+    matches = []
+    for _, row in m.iterrows():
+        target = int(row["runs_1"] + 1)
+        chase_score = int(row["runs_2"])
+        mid = str(row["match_id"])
+        date_str = str(row["date"])[:10] if pd.notna(row.get("date")) else ""
+        competition = str(row["competition"]) if pd.notna(row.get("competition")) else ""
+        defending_team_elo, chasing_team_elo = elos.get(mid, (None, None))
+        matches.append({
             "match_id": mid,
             "uid": f"{fmt}:{mid}",  # unique across formats (match_id alone is not)
             "defending_team": str(row["team_1"]),
@@ -202,15 +217,32 @@ for _, row in merged.iterrows():
             "result": "won" if chase_score >= target else "lost",
             "format_type": fmt,
             "date": date_str,
-            "year": year,
+            "year": date_str[:4] if len(date_str) >= 4 else "",
             "competition": competition,
-        }
-    )
+        })
+    return {"matches": matches, "venue_averages": venue_averages}
 
-# Sort so the most recent matches surface first (fall back to match_id when dates are missing).
-matches_list = sorted(
-    matches_list, key=lambda x: (x["date"], x["match_id"]), reverse=True
-)
+
+def _load_format_catalog(fmt):
+    cache_path = Path(f"data/processed/{fmt}_app_catalog.json")
+    sig = _file_signature(_catalog_inputs(fmt))
+    if cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("version") == _CATALOG_VERSION and cached.get("signature") == sig:
+                return cached
+        except (ValueError, OSError):
+            pass
+    print(f"  Building {fmt} match catalog (inputs changed or no cache)...", flush=True)
+    built = {"version": _CATALOG_VERSION, "signature": sig, **_build_format_catalog(fmt)}
+    try:
+        tmp = cache_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(built), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError as e:
+        print(f"  [!] could not write {cache_path}: {e}")
+    return built
+
 
 # Precompute metadata (teams, Elo ratings, venues) for live simulation
 print("Precomputing simulation metadata (teams, Elos, venues)...")
@@ -290,11 +322,10 @@ def compute_squad_baselines(fmt, trailing_n=10):
     }
     return historical, live
 
-print("Precomputing squad-strength baselines for effective Elo...")
-SQUAD_BASELINE_HIST = {}
-SQUAD_BASELINE_LIVE = {}
-for _fmt in ACTIVE_FORMATS:
-    SQUAD_BASELINE_HIST[_fmt], SQUAD_BASELINE_LIVE[_fmt] = compute_squad_baselines(_fmt)
+# Lazy: each format's player-Elo parquet (100k+ rows) is read only when its squads are viewed.
+_SQUAD_BASELINES = LazyByFormat(compute_squad_baselines, ACTIVE_FORMATS, "squad-strength baselines")
+SQUAD_BASELINE_HIST = LazyByFormat(lambda f: _SQUAD_BASELINES[f][0], ACTIVE_FORMATS)
+SQUAD_BASELINE_LIVE = LazyByFormat(lambda f: _SQUAD_BASELINES[f][1], ACTIVE_FORMATS)
 
 # --------------------------------------------------
 # Elo history explorer (Player & Team Data tab)
@@ -304,108 +335,10 @@ for _fmt in ACTIVE_FORMATS:
 # Cache keys carry `source` (rating_source.DEFAULT_RATING_SOURCE = "elo" by default) so the
 # rating-source toggle (markdowns/win_predictor/rating_source_toggle_plan.md) can hold both an
 # Elo and an ICC-style snapshot in memory at once without either evicting the other.
-_ELO_TEAM_DF_CACHE = {}     # (format, source) -> team ratings DataFrame
-_ELO_PLAYER_DF_CACHE = {}   # (format, source) -> player ratings DataFrame (with match_date joined in)
+from src.features.live_squads import (  # moved out of app.py; see that module
+    _load_team_elo_df, _load_player_elo_df, find_recent_squad, build_live_team, xi_squad_elo,
+)
 _ELO_ENTITY_CACHE = {}      # (format, type, source) -> list of {name[, roles]}
-
-def _load_team_elo_df(fmt, source=rating_source.DEFAULT_RATING_SOURCE):
-    key = (fmt, source)
-    if key not in _ELO_TEAM_DF_CACHE:
-        path = rating_source.resolve_path(fmt, "team", source)
-        _ELO_TEAM_DF_CACHE[key] = pd.read_parquet(path) if path.exists() else pd.DataFrame()
-    return _ELO_TEAM_DF_CACHE[key]
-
-def _load_player_elo_df(fmt, source=rating_source.DEFAULT_RATING_SOURCE):
-    """Player ratings joined with each match's date (the player parquet has no date column)."""
-    key = (fmt, source)
-    if key not in _ELO_PLAYER_DF_CACHE:
-        path = rating_source.resolve_path(fmt, "player", source)
-        if path.exists():
-            pdf = pd.read_parquet(path).copy()
-            tdf = _load_team_elo_df(fmt, source)
-            date_map = dict(zip(tdf["match_id"], tdf["match_date"])) if not tdf.empty else {}
-            pdf["match_date"] = pdf["match_id"].map(date_map)
-            _ELO_PLAYER_DF_CACHE[key] = pdf
-        else:
-            _ELO_PLAYER_DF_CACHE[key] = pd.DataFrame()
-    return _ELO_PLAYER_DF_CACHE[key]
-
-_LATEST_PLAYER_ELO_CACHE = {}  # (format, source) -> {(player, role): {"effective_elo", "recent_form"}}
-
-def _load_latest_player_elo(fmt, source=rating_source.DEFAULT_RATING_SOURCE):
-    """Each player's own most recent (effective_elo, recent_form), regardless of which
-    specific historical match produced it -- unlike find_recent_squad()'s snapshot (limited to
-    the ~11-16 names that happened to play in ONE past match), this covers every player who
-    has ever been rated. Needed because squad rotation means today's live XI is frequently
-    almost entirely different personnel from a team's last tracked fixture; players missing
-    from that one snapshot but very much present in the wider ratings (e.g. a recently-rested
-    regular) would otherwise be wrongly defaulted to a neutral 1500. Same "latest by match_id"
-    convention as build_hnd_seed_ratings()."""
-    key = (fmt, source)
-    if key not in _LATEST_PLAYER_ELO_CACHE:
-        pdf = _load_player_elo_df(fmt, source)
-        if pdf.empty:
-            _LATEST_PLAYER_ELO_CACHE[key] = {}
-        else:
-            latest = pdf.sort_values("match_id").groupby(["player", "role"]).last().reset_index()
-            _LATEST_PLAYER_ELO_CACHE[key] = {
-                (row["player"], row["role"]): {
-                    "effective_elo": float(row["effective_elo"]),
-                    "raw_elo": float(row["raw_elo"]),
-                    "recent_form": float(row["recent_form"]),
-                }
-                for _, row in latest.iterrows()
-            }
-    return _LATEST_PLAYER_ELO_CACHE[key]
-
-_BOWLING_RATE_CACHE = {}  # format -> {player: share of recent appearances they bowled in}
-
-def _load_bowling_rates(fmt):
-    """Each player's recent bowling rate, for gating who counts as a frontline bowling option
-    (see frontline_bowl_sort_key / FRONTLINE_BOWL_MIN_RATE in match_simulator.py).
-
-    Unlike the historical path there's no in-match ground truth to lean on here -- a live XI is
-    resolved before anyone has bowled -- so this recency signal is the ONLY thing standing
-    between a batter's stale bowling Elo and a place in the simulated attack."""
-    if fmt not in _BOWLING_RATE_CACHE:
-        _BOWLING_RATE_CACHE[fmt] = bowling_appearance_rates(_load_player_elo_df(fmt))
-    return _BOWLING_RATE_CACHE[fmt]
-
-_BOWLING_VOLUME_CACHE = {}  # format -> {player: mean balls bowled per recent appearance}
-
-def _load_bowling_volumes(fmt):
-    """Each player's recent bowling workload, used to order the eligible tier by who actually
-    bowls the most overs rather than who is rated highest (see frontline_bowl_sort_key).
-
-    Passing the rate gate only means "bowls at all" -- a genuine 4-over part-timer clears it
-    just as cleanly as a 10-over specialist, and without this would then be ranked ahead of that
-    specialist purely on Elo."""
-    if fmt not in _BOWLING_VOLUME_CACHE:
-        try:
-            _BOWLING_VOLUME_CACHE[fmt] = bowling_volume_rates(
-                _load_player_elo_df(fmt), bowler_volume_table(fmt)
-            )
-        except FileNotFoundError:
-            _BOWLING_VOLUME_CACHE[fmt] = {}
-    return _BOWLING_VOLUME_CACHE[fmt]
-
-_CRICINFO_ID_MAP_CACHE = None  # cricinfo_id (str) -> unique_name (Cricsheet-style, e.g. "BA King")
-
-def _load_cricinfo_id_map():
-    """Maps ESPN/Cricinfo's numeric athlete id -> the Cricsheet "Initials Surname" player name
-    (player_meta.csv's unique_name) the historical Elo ratings are keyed by. ESPN's live
-    roster feed spells out full first names ("Brandon King") that frequently don't match
-    Cricsheet's convention ("BA King") -- a raw name-string match silently drops well-rated
-    players to the neutral-1500 fallback, so build_live_team() resolves by id instead."""
-    global _CRICINFO_ID_MAP_CACHE
-    if _CRICINFO_ID_MAP_CACHE is None:
-        path = "data/processed/player_meta.csv"
-        if os.path.exists(path):
-            df = pd.read_csv(path, usecols=["cricinfo_id", "unique_name"]).dropna(subset=["cricinfo_id", "unique_name"])
-            _CRICINFO_ID_MAP_CACHE = dict(zip(df["cricinfo_id"].astype(str), df["unique_name"]))
-        else:
-            _CRICINFO_ID_MAP_CACHE = {}
-    return _CRICINFO_ID_MAP_CACHE
 
 def _match_squad_elo(fmt, match_id):
     """The (Phase-1/2-weighted) batting/bowling squad Elo the win-prob model actually trained
@@ -425,14 +358,24 @@ def compute_venue_averages(df):
     venue_stats = venue_in1.groupby("venue")["total_runs"].mean().round(1).to_dict()
     return dict(sorted(venue_stats.items(), key=lambda x: str(x[0])))
 
-VENUE_AVERAGES_BY_FMT = {_fmt: compute_venue_averages(DELIVERIES_BY_FMT[_fmt]) for _fmt in ACTIVE_FORMATS}
+print("Loading match catalog + venue averages (disk-cached per format)...")
+_FORMAT_CATALOGS = {_fmt: _load_format_catalog(_fmt) for _fmt in ACTIVE_FORMATS}
+VENUE_AVERAGES_BY_FMT = {_fmt: _FORMAT_CATALOGS[_fmt]["venue_averages"] for _fmt in ACTIVE_FORMATS}
+_CATALOG_IDS = {_fmt: {m["match_id"] for m in _FORMAT_CATALOGS[_fmt]["matches"]} for _fmt in ACTIVE_FORMATS}
+# Most recent matches first (fall back to match_id when dates are missing).
+matches_list = sorted(
+    (m for _fmt in ACTIVE_FORMATS for m in _FORMAT_CATALOGS[_fmt]["matches"]),
+    key=lambda x: (x["date"], x["match_id"]), reverse=True,
+)
 
 # Shared Elo / venue lookup engine for live and pre-match prediction.
 print("Loading pre-match predictor (Elos, venues)...")
-pre_match_predictor = PreMatchPredictor()
+# Shares the app's lazy model sets, so each format's win-prob model exists once in memory.
+pre_match_predictor = PreMatchPredictor(models=MODELS, first_innings_models=FIRST_INNINGS_MODELS)
 
-# Persistent paper-bet ledger (data/betting/bet_log.csv). Read-only for the dashboard;
-# the pre-match scanner appends paper bets to it.
+# Persistent paper-bet ledger (data/betting/bet_log.csv) for the ACTIVE betting period.
+# Read-only for the dashboard; the pre-match scanner appends paper bets to it. Closed
+# periods are archived under data/betting/periods/ (src/betting/betting_periods.py).
 bet_tracker = BetTracker()
 
 
@@ -565,159 +508,6 @@ def build_first_innings_state(format_type, runs_scored, wickets_lost, balls_face
     return state, run_rate, projected_score, phase
 
 
-def find_recent_squad(team_name, format_type, source=rating_source.DEFAULT_RATING_SOURCE):
-    """Returns the squad dict (name/lineup/attack) for a team's most recent historical match.
-
-    Fallback squad source when live lineups aren't published. Shared by the pre-match
-    Monte Carlo endpoint and the live Monte Carlo endpoint.
-    """
-    meta_path = f"data/processed/{format_type}_match_metadata.parquet"
-    if not os.path.exists(meta_path):
-        return None
-    meta_df = pd.read_parquet(meta_path)
-    # Men's and women's sides share the same team-name string (e.g. "Pakistan"), and this
-    # cache is NOT pre-filtered by gender (unlike the elo/training pipelines, which all apply
-    # a gender filter before use) -- sorting by date alone can silently return a women's squad
-    # for a men's fixture whenever the women's team happened to play more recently. Filter to
-    # THIS format's own gender (was hardcoded to "male", which returned zero rows for an
-    # all-female corpus like t20w, silently breaking every squad lookup for that format).
-    if "gender" in meta_df.columns:
-        meta_df = meta_df[meta_df["gender"] == spec(format_type)["gender"]]
-    team_matches = meta_df[
-        (meta_df["team_1"] == team_name) | (meta_df["team_2"] == team_name)
-    ].sort_values("date", ascending=False)
-    if team_matches.empty:
-        return None
-    m_id = team_matches.iloc[0]["match_id"]
-    t1, t2, _ = extract_match_squads(m_id, format_type, source=source)
-    return t1 if t1["name"] == team_name else t2
-
-
-def build_live_team(team_name, live_players, format_type, source=rating_source.DEFAULT_RATING_SOURCE):
-    """Builds a team squad dict for the live Monte Carlo.
-
-    Rates each live player from their OWN most recent rating anywhere in history (via
-    _load_latest_player_elo), not just whichever single past match find_recent_squad()
-    happens to snapshot -- squad rotation means today's actual XI is frequently almost
-    entirely different personnel from a team's last tracked fixture, so a player missing from
-    that one snapshot but well-rated overall would otherwise be wrongly defaulted to neutral
-    1500. find_recent_squad()'s snapshot is kept only as a secondary fallback (covers players
-    with no role-specific history who nonetheless appeared in that one match), and only when
-    neither source has a rating does a player get neutral 1500. Returns None only when we have
-    neither a historical squad nor a live XI to work from.
-
-    live_players: list of {"id": espn_athlete_id_or_None, "name": espn_display_name} from
-    ESPNCricInfoScraper.get_lineups(). Each is resolved to the Elo ratings' Cricsheet-style
-    name via player_meta.csv's cricinfo_id -> unique_name map when possible — ESPN spells out
-    full first names ("Brandon King") that frequently don't match Cricsheet's "Initials
-    Surname" convention ("BA King") the historical ratings are keyed by, so a raw name-string
-    match alone silently drops well-rated players to the neutral 1500 default. Falls back to
-    the raw ESPN name (prior behaviour) whenever no id or no mapping is available.
-
-    Returns (team_dict, squad_source) where squad_source is 'live_xi' | 'historical'.
-    """
-    recent = find_recent_squad(team_name, format_type, source=source)
-    if not live_players:
-        return (recent, "historical") if recent else (None, None)
-
-    id_map = _load_cricinfo_id_map()
-    latest_elo = _load_latest_player_elo(format_type, source)
-
-    # Secondary fallback maps from one specific recent match's snapshot (kept apart by role
-    # because a player's batting and bowling ratings differ — see extract_match_squads).
-    bat_map, bowl_map = {}, {}
-    if recent:
-        for p in recent.get("lineup", []):
-            bat_map[p["name"]] = p
-        for p in recent.get("attack", []):
-            bowl_map[p["name"]] = p
-
-    default = {"effective_elo": 1500.0, "raw_elo": 1500.0, "recent_form": 0.0}
-
-    def _rating(key, role, snapshot_map):
-        """Returns (rating_dict, rated: bool). rated=False means this player has no record
-        anywhere (full history or the one-match snapshot) for this role and is sitting on the
-        neutral-1500 default -- surfaced per-player so the UI can flag low-confidence squads
-        instead of silently mispricing them."""
-        r = latest_elo.get((key, role))
-        if r is not None:
-            return r, True
-        if key in snapshot_map:
-            return snapshot_map[key], True
-        return default, False
-
-    # (espn_display_name, lookup_key) pairs -- lookup_key is the resolved Cricsheet-style
-    # name when the id maps to one, else the raw ESPN name.
-    resolved = []
-    for entry in live_players[:11]:
-        espn_name = entry["name"]
-        aid = entry.get("id")
-        key = id_map.get(str(aid)) if aid is not None else None
-        if key is None:
-            key = espn_name
-        resolved.append((espn_name, key))
-    while len(resolved) < 11:
-        dummy = f"Dummy_{len(resolved)+1}"
-        resolved.append((dummy, dummy))
-
-    lineup = []
-    for espn_name, key in resolved:
-        src, rated = _rating(key, "batter", bat_map)
-        lineup.append({"name": espn_name, "effective_elo": src["effective_elo"], "raw_elo": src["raw_elo"], "recent_form": src["recent_form"], "rated": rated})
-
-    # Attack = 5 best bowling options from the XI: frontline-eligible players first, and only
-    # then by bowling Elo (matching extract_match_squads' selection). Ranking value is 0.0 for
-    # anyone with NO bowler-role record anywhere (full history or snapshot) -- never rank on the
-    # neutral-1500 default, which would wrongly promote unrated players above genuine part-time
-    # bowlers rated below 1500 (the same shrinkage-ranking trap effective_game_elo_plan.md's
-    # Phase 2 hit and fixed on the training side).
-    #
-    # Having *a* bowling record is necessary but NOT sufficient: it never expires, so a batter
-    # who bowled a few overs years ago keeps a bowling Elo that shrinkage anchors near team
-    # strength and which then outranks the real attack (DP Sibley topping Surrey's bowling on
-    # 2026-08-05 with nothing bowled since 2018). The recent-appearance rate is what makes it
-    # sufficient -- see FRONTLINE_BOWL_MIN_RATE. Ordering WITHIN the eligible tier then goes by
-    # expected workload (bowl_volumes), with Elo only breaking ties: clearing the rate gate says
-    # a player bowls, not how much, so a 4-over part-timer would otherwise be ranked above a
-    # 10-over specialist on rating alone.
-    bowl_rates = _load_bowling_rates(format_type)
-    bowl_volumes = _load_bowling_volumes(format_type)
-
-    def _bowl_rank_value(key):
-        r = latest_elo.get((key, "bowler"))
-        if r is not None:
-            return r["effective_elo"]
-        if key in bowl_map:
-            return bowl_map[key]["effective_elo"]
-        return 0.0
-
-    ranked = sorted(
-        resolved,
-        key=lambda t: frontline_bowl_sort_key(
-            t[1], _bowl_rank_value(t[1]), bowl_rates, volumes=bowl_volumes
-        ),
-        reverse=True,
-    )
-    # overs_per_inns surfaces the value the ordering is based on -- keyed on the resolved
-    # Cricsheet name (not the ESPN display name) since that's what the volume table is keyed by.
-    bpo = float(spec(format_type)["balls_per_over"])
-    attack = []
-    for espn_name, key in ranked[:ATTACK_SIZE]:
-        src, rated = _rating(key, "bowler", bowl_map)
-        attack.append({
-            "name": espn_name, "effective_elo": src["effective_elo"], "raw_elo": src["raw_elo"],
-            "recent_form": src["recent_form"], "rated": rated,
-            "overs_per_inns": round(bowl_volumes[key] / bpo, 1) if key in bowl_volumes else None,
-        })
-
-    # Squad-quality summary (live XI only -- a "historical" squad_source fallback is, by
-    # definition, a real past match's roster, so every player there already has a genuine
-    # rating). Surfaced so the UI can warn when a live match's Elo-based pricing rests on
-    # mostly-unrated players rather than failing silently.
-    unrated_names = sorted({p["name"] for p in lineup if not p["rated"]} | {p["name"] for p in attack if not p["rated"]})
-    quality = {"unrated_count": len(unrated_names), "total": len(lineup), "unrated_names": unrated_names}
-
-    return {"name": team_name, "lineup": lineup, "attack": attack, "quality": quality}, "live_xi"
 
 
 def elo_teams_for_format(format_type):
@@ -1588,13 +1378,8 @@ def _resolve_live_teams(event_id, format_type, league_id=None, source=rating_sou
     # approximation from the best data this endpoint has, not the exact trained value
     # (that exactness is only possible for historical match_ids — see _match_squad_elo).
     def _live_squad_elo(team_dict, overall_elo):
-        w_bat = PlayerEloEngine.W_BAT.get(format_type, PlayerEloEngine.W_BAT["t20"])
-        w_bowl = PlayerEloEngine.W_BOWL.get(format_type, PlayerEloEngine.W_BOWL["t20"])
-        lineup, attack = team_dict.get("lineup", []), team_dict.get("attack", [])
-        bat_map = {p["name"]: p["effective_elo"] for p in lineup}
-        bowl_map = {p["name"]: p["effective_elo"] for p in attack}
-        bat_sq = PlayerEloEngine._weighted_mean_by_position([p["name"] for p in lineup], bat_map, 1500.0, w_bat)
-        bowl_sq = PlayerEloEngine._weighted_mean_by_bowling_rank([p["name"] for p in attack], bowl_map, 1500.0, w_bowl)
+        # Same weighting the match-time scanner prices with (src/features/live_squads.py).
+        bat_sq, bowl_sq = xi_squad_elo(team_dict, format_type)
         baseline = SQUAD_BASELINE_LIVE.get(format_type, {}).get(team_dict.get("name"))
         eff = compute_effective_elo(overall_elo, bat_sq, bowl_sq, baseline, format_type)
         return round(bat_sq, 1), round(bowl_sq, 1), round(eff, 1)
@@ -1871,10 +1656,18 @@ def get_match_timeline(match_id):
     so filtering on match_id alone would mix (e.g.) a T20 and a Hundred innings together.
     """
     fmt_param = request.args.get("format")
-    mask = deliveries["match_id"].astype(str) == str(match_id)
-    if fmt_param and "format_type" in deliveries.columns:
-        mask = mask & (deliveries["format_type"] == fmt_param)
-    match_deliveries = deliveries[mask].copy()
+    # Only the match's own format's deliveries are loaded (lazily). Without ?format=, the small
+    # per-format catalogs say which format(s) hold this id -- t20 first, as match ids collide.
+    if fmt_param in DELIVERIES_BY_FMT:
+        candidates = [fmt_param]
+    else:
+        candidates = [f for f in ACTIVE_FORMATS if str(match_id) in _CATALOG_IDS[f]]
+    match_deliveries = pd.DataFrame()
+    for _cand in candidates:
+        _d = DELIVERIES_BY_FMT[_cand]
+        match_deliveries = _d[_d["match_id"].astype(str) == str(match_id)].copy()
+        if not match_deliveries.empty:
+            break
     if match_deliveries.empty:
         return jsonify({"error": "Match not found"}), 404
 
@@ -1887,10 +1680,6 @@ def get_match_timeline(match_id):
         max_over = int(match_deliveries["over"].max())
         format_type = "od" if max_over > 20 else "t20"
 
-    fmt_spec = spec(format_type)
-    total_overs = fmt_spec["total_overs"]
-    balls_per_over = fmt_spec["balls_per_over"]
-
     # This match's own recorded ratings on the requested source (rating_source_toggle_plan.md
     # Phase 6) -- a pure historical replay, so (unlike the squad-driven Monte Carlo endpoints)
     # swapping the file swaps everything the model needs; there's no separate "current squad"
@@ -1899,23 +1688,18 @@ def get_match_timeline(match_id):
     if not rating_source.is_supported(format_type, source):
         return jsonify({"error": f"Rating source '{source}' has no coverage for format '{format_type}'"}), 400
 
-    # Build states for the selected match
-    elo_ratings_file = rating_source.resolve_path(format_type, "team", source)
-    elo_df = pd.read_parquet(elo_ratings_file) if elo_ratings_file.exists() else None
-
-    player_elo_df = None
-    if format_type in ["t20", "hnd", "t20w", "odw", "hndw"]:
-        player_elo_file = rating_source.resolve_path(format_type, "player", source)
-        if player_elo_file.exists():
-            player_elo_df = pd.read_parquet(player_elo_file)
-
-    builder = StateBuilder(match_deliveries, elo_df, player_elo_df=player_elo_df, total_overs=total_overs, format_type=format_type, balls_per_over=balls_per_over)
-    states = builder.build()
+    # Build states for the selected match -- shared with scripts/build_batter_wpa.py so the
+    # per-match batter WPA table and the all-time leaderboard replay innings identically.
+    states = build_replay_states(match_deliveries, format_type, source)
 
     # Filter for the second innings
     chase_states = states[states["innings"] == 2].copy()
 
     model_to_use = get_model("xgb", format_type, source)
+    # Leverage-adjusted WPA needs the precompute's fitted weights + corpus mean (absent until
+    # scripts/build_batter_wpa.py has run for this format/source -> raw WPA only).
+    leverage_norm = load_leverage_norm(format_type, source)
+    batter_wpa_df, start_prob, _ = compute_batter_wpa(states, model_to_use, format_type, leverage_norm)
 
     timeline = []
     # Running individual score per batter (chase only), so each delivery can report the striker's
@@ -2032,8 +1816,303 @@ def get_match_timeline(match_id):
             "timeline": timeline,
             "innings_charts": innings_charts,
             "source": source,
+            # Chase-only: the win-prob model has no first-innings probability to attribute.
+            "start_win_probability": float(start_prob.iloc[0]) if len(start_prob) else None,
+            "batter_wpa": [
+                {
+                    "batter": str(r.batter),
+                    "is_extras": r.batter == WPA_EXTRAS,
+                    "wpa": round(float(r.wpa), 4),
+                    "wpa_li": round(float(r.wpa_li), 4) if leverage_norm else None,
+                    "avg_leverage": round(float(r.avg_leverage), 3) if leverage_norm else None,
+                    "runs": int(r.runs),
+                    "balls": int(r.balls),
+                    "dismissed": bool(r.dismissed),
+                }
+                for r in batter_wpa_df.sort_values("batting_order").itertuples()
+            ],
+            "leverage_available": leverage_norm is not None,
         }
     )
+
+
+_BATTER_WPA_CACHE = {}  # path -> (mtime, DataFrame); reloads when the precompute is re-run
+
+# Display names for the leaderboard's competition filter. Franchise leagues come from
+# format_spec; the rest are the codes that table doesn't cover. Unknown codes show as-is.
+_WPA_COMPETITION_LABELS = {"t20s": "T20 Internationals", "odis": "ODIs", "hnd": "The Hundred"}
+for _tiers in FRANCHISE_BRIDGE_TIERS.values():
+    for _comps in _tiers.values():
+        _WPA_COMPETITION_LABELS.update({code: v[0] for code, v in _comps.items()})
+
+
+@app.route("/api/wpa/leaderboard")
+def get_wpa_leaderboard():
+    """All-time top-N chasing batters by Win Probability Added, from the table
+    scripts/build_batter_wpa.py precomputes (same replay path as /api/match's batter_wpa).
+
+    mode=innings ranks single chase innings; mode=career ranks each batter's summed WPA across
+    every chase innings in the format. metric=wpa (default) ranks by raw WPA (who won the game),
+    metric=wpa_li by leverage-adjusted WPA (who batted best); rows carry both either way. Optional competition=<code> and year=<YYYY> narrow the
+    pool before ranking ("all" or absent = no filter); the response lists the competitions and
+    years available for the format so the UI can build its filter dropdowns.
+    """
+    format_type = request.args.get("format", "t20")
+    mode = request.args.get("mode", "innings")
+    metric = request.args.get("metric", "wpa")
+    source = request.args.get("source", rating_source.DEFAULT_RATING_SOURCE)
+    competition = request.args.get("competition", "all") or "all"
+    year = request.args.get("year", "all") or "all"
+    limit = max(1, min(int(request.args.get("limit", 10)), 50))
+    if format_type not in ACTIVE_FORMATS or mode not in ("innings", "career") or metric not in ("wpa", "wpa_li"):
+        return jsonify({"error": "Unknown format, mode or metric"}), 400
+    if year != "all" and not (year.isdigit() and len(year) == 4):
+        return jsonify({"error": "year must be a 4-digit year or 'all'"}), 400
+
+    suffix = "" if source == rating_source.DEFAULT_RATING_SOURCE else f"_{source}"
+    path = f"data/processed/{format_type}{suffix}_batter_wpa.parquet"
+    if not os.path.exists(path):
+        return jsonify({
+            "error": f"No batter WPA table for {format_type} -- run "
+                     f"`py scripts/build_batter_wpa.py --formats {format_type}` first."
+        }), 404
+    mtime = os.path.getmtime(path)
+    cached = _BATTER_WPA_CACHE.get(path)
+    if cached is None or cached[0] != mtime:
+        _BATTER_WPA_CACHE[path] = (mtime, pd.read_parquet(path))
+    df = _BATTER_WPA_CACHE[path][1]
+    if "wpa_li" not in df.columns:
+        return jsonify({
+            "error": f"The {format_type} batter WPA table predates leverage-adjusted WPA -- re-run "
+                     f"`py scripts/build_batter_wpa.py --formats {format_type}`."
+        }), 404
+    df = df[df["batter"] != WPA_EXTRAS]
+
+    # Filter options come from the whole format, so picking one filter never hides the others.
+    comp_col = df["competition"].astype(str)
+    year_col = df["date"].astype(str).str[:4]
+    comp_counts = df.groupby(comp_col)["match_id"].nunique().sort_values(ascending=False)
+    competitions = [
+        {"code": code, "label": _WPA_COMPETITION_LABELS.get(code, code.upper()), "matches": int(n)}
+        for code, n in comp_counts.items()
+    ]
+    years = sorted((y for y in year_col.unique() if y.isdigit()), reverse=True)
+
+    if competition != "all":
+        df = df[comp_col == competition]
+    if year != "all":
+        df = df[year_col == year]
+
+    if mode == "innings":
+        top = df.nlargest(limit, metric)
+        rows = [
+            {
+                "batter": str(r.batter),
+                "batting_team": str(r.batting_team),
+                "opponent": str(r.opponent),
+                "match_id": str(r.match_id),
+                "date": str(getattr(r, "date", "") or ""),
+                "competition": str(getattr(r, "competition", "") or ""),
+                "target": int(r.target),
+                "won": bool(r.won),
+                "runs": int(r.runs),
+                "balls": int(r.balls),
+                "dismissed": bool(r.dismissed),
+                "wpa": round(float(r.wpa), 4),
+                "wpa_li": round(float(r.wpa_li), 4),
+                "avg_leverage": round(float(r.avg_leverage), 3),
+            }
+            for r in top.itertuples()
+        ]
+    else:
+        career = (
+            df.groupby("batter")
+            .agg(wpa=("wpa", "sum"), wpa_li=("wpa_li", "sum"), innings=("match_id", "nunique"),
+                 runs=("runs", "sum"), balls=("balls", "sum"))
+            .nlargest(limit, metric)
+            .reset_index()
+        )
+        # Most frequent chasing side -- looked up for the top N only, not the whole corpus.
+        top_rows = df[df["batter"].isin(career["batter"])]
+        main_team = top_rows.groupby("batter")["batting_team"].agg(lambda s: s.value_counts().index[0])
+        rows = [
+            {
+                "batter": str(r.batter),
+                "batting_team": str(main_team.get(r.batter, "")),
+                "innings": int(r.innings),
+                "runs": int(r.runs),
+                "balls": int(r.balls),
+                "wpa": round(float(r.wpa), 4),
+                "wpa_per_innings": round(float(r.wpa) / max(int(r.innings), 1), 4),
+                "wpa_li": round(float(r.wpa_li), 4),
+                "wpa_li_per_innings": round(float(r.wpa_li) / max(int(r.innings), 1), 4),
+            }
+            for r in career.itertuples()
+        ]
+    return jsonify({
+        "format_type": format_type, "mode": mode, "metric": metric, "source": source,
+        "competition": competition, "year": year,
+        "competitions": competitions, "years": years,
+        "rows": rows,
+    })
+
+
+# --------------------------------------------------
+# Betfair historical odds for a match (scripts/build_betfair_odds.py -> betfair_odds.db)
+# --------------------------------------------------
+BETFAIR_ODDS_DB = Path("data/processed/betfair_odds.db")
+# Typical innings interval, used only to place the chase on the in-play time axis (Cricsheet
+# deliveries carry no timestamps).
+INNINGS_BREAK_MIN = {"t20": 20, "t20w": 20, "hnd": 15, "hndw": 15, "od": 45, "odw": 40}
+DECIDED_PROB = 0.985  # implied chance at/above which (or 1 minus it, below) the match is decided
+# In-play blend of market + ball-by-ball model (betfair_historical_research_plan.md Phase 5;
+# the live paper book's rule, inplay_blend_book_plan.md). Fitted for men's T20 only.
+INPLAY_BLEND_FILES = {"t20": Path("data/processed/inplay_blend_t20.json")}
+INPLAY_BLEND_LAG_MS = 60000   # the model runs 1 minute behind the market, as in the backtest + live
+
+
+def _inplay_blend_coefs(fmt):
+    path = INPLAY_BLEND_FILES.get(fmt)
+    if path is None or not path.exists():
+        return None
+    try:
+        import json
+        return json.loads(path.read_text(encoding="utf-8"))["blends"]["all_whole"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _match_teams(fmt):
+    path = Path(f"data/processed/{fmt}_match_metadata.parquet")
+    if not path.exists():
+        return {}
+    meta = pd.read_parquet(path, columns=["match_id", "team_1", "team_2"])
+    return {str(m): (str(a), str(b)) for m, a, b in zip(meta["match_id"], meta["team_1"], meta["team_2"])}
+
+
+MATCH_TEAMS = LazyByFormat(_match_teams, ACTIVE_FORMATS, "match teams")
+
+
+def _downsample(points, limit):
+    if len(points) <= limit:
+        return points
+    step = len(points) / float(limit)
+    out = [points[int(i * step)] for i in range(limit)]
+    if out[-1] is not points[-1]:
+        out.append(points[-1])
+    return out
+
+
+@app.route("/api/match/<match_id>/odds")
+def get_match_odds(match_id):
+    """Betfair match-odds history for a historical match: implied win probability for each
+    side from last-traded prices, pre-match (from market creation to the off) and in-play, plus
+    key moments. In-play model alignment: the chase is placed on the time axis from the innings
+    lengths and a typical interval -- an estimate, as Cricsheet deliveries have no timestamps."""
+    import sqlite3
+
+    fmt = request.args.get("format", "t20")
+    if fmt not in ACTIVE_FORMATS:
+        return jsonify({"available": False, "reason": f"Unknown format {fmt}"}), 400
+    if not BETFAIR_ODDS_DB.exists():
+        return jsonify({"available": False,
+                        "reason": "The Betfair archive hasn't been indexed yet: run scripts/build_betfair_odds.py."})
+    con = sqlite3.connect(f"file:{BETFAIR_ODDS_DB.as_posix()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        link = con.execute("SELECT * FROM links WHERE format=? AND match_id=?", (fmt, str(match_id))).fetchone()
+        if link is None:
+            return jsonify({"available": False,
+                            "reason": "No Betfair match-odds market found for this match. The archive covers July 2021 onwards."})
+        m = con.execute("SELECT * FROM markets WHERE market_id=?", (link["market_id"],)).fetchone()
+        ticks = con.execute("SELECT ts, runner, ltp, inplay FROM ticks WHERE market_id=? ORDER BY ts",
+                            (link["market_id"],)).fetchall()
+    finally:
+        con.close()
+
+    team_1, team_2 = MATCH_TEAMS[fmt].get(str(match_id), (m["runner_a"], m["runner_b"]))
+    teams = [team_1, team_2] if link["team_1_runner"] == 0 else [team_2, team_1]  # by runner index
+
+    last, points = [None, None], []
+    for t in ticks:
+        if t["ltp"] and t["ltp"] > 1.0:
+            last[t["runner"]] = t["ltp"]
+        if last[0] and last[1]:
+            ia, ib = 1.0 / last[0], 1.0 / last[1]
+            points.append((t["ts"], round(ia / (ia + ib), 4), t["inplay"]))
+    start_ts = m["inplay_ts"]
+    if start_ts is None and m["market_time"]:
+        start_ts = int(pd.Timestamp(m["market_time"]).timestamp() * 1000)
+    pre = [(ts, p) for ts, p, ip in points if not ip]
+    inplay = [(ts, p) for ts, p, ip in points if ip]
+
+    def at(minutes_before):
+        cutoff = start_ts - minutes_before * 60000
+        val = None
+        for ts, p in pre:
+            if ts > cutoff:
+                break
+            val = p
+        return val
+
+    stats = {
+        "open": pre[0][1] if pre else None,
+        "t_minus_24h": at(24 * 60), "t_minus_60m": at(60), "t_minus_30m": at(30),
+        "close": pre[-1][1] if pre else None,
+        "inplay_low": min((p for _, p in inplay), default=None),
+        "inplay_high": max((p for _, p in inplay), default=None),
+        "first_trade_hours_before": round((start_ts - pre[0][0]) / 3.6e6, 1) if pre else None,
+    }
+
+    # End of play: the market keeps trading at ~1.01 after the final ball until it is settled,
+    # often minutes later, so its last update overstates the match length (stretching the model
+    # line so it lagged the market). Use the first moment after which the price stays decided.
+    play_end_ts = m["last_ts"]
+    decided_from = None
+    for ts, p in reversed(inplay):
+        if p >= DECIDED_PROB or p <= 1 - DECIDED_PROB:
+            if decided_from is not None and (p >= 0.5) != (decided_from[1] >= 0.5):
+                break  # flipped to the other side: earlier points weren't the final decision
+            decided_from = (ts, p)
+        else:
+            break
+    if decided_from is not None and m["inplay_ts"] and decided_from[0] > m["inplay_ts"]:
+        play_end_ts = decided_from[0]
+
+    # Where the chase sits on the in-play clock (estimate): split the playing time by each
+    # innings' share of deliveries after removing a typical interval.
+    chase_window, innings_deliveries = None, None
+    try:
+        d = DELIVERIES_BY_FMT[fmt]
+        md = d[d["match_id"].astype(str) == str(match_id)]
+        n1, n2 = int((md["innings"] == 1).sum()), int((md["innings"] == 2).sum())
+        innings_deliveries = [n1, n2]
+        if m["inplay_ts"] and play_end_ts and n1 and n2:
+            playing = max((play_end_ts - m["inplay_ts"]) / 60000.0 - INNINGS_BREAK_MIN.get(fmt, 20), 1.0)
+            chase_start = m["inplay_ts"] + (playing * n1 / (n1 + n2) + INNINGS_BREAK_MIN.get(fmt, 20)) * 60000
+            chase_window = [int(chase_start), int(play_end_ts)]
+    except Exception:
+        traceback.print_exc()
+
+    winner = teams[m["winner"]] if m["winner"] in (0, 1) else None
+    return jsonify({
+        "available": True,
+        "market": {"market_id": m["market_id"], "event_name": m["event_name"], "market_time": m["market_time"],
+                   "start_ts": start_ts, "inplay_ts": m["inplay_ts"], "last_ts": m["last_ts"],
+                   "play_end_ts": play_end_ts,
+                   "n_ticks": m["n_ticks"], "winner": winner},
+        "teams": teams,           # probabilities below are for teams[0]
+        "pre": [[ts, p] for ts, p in _downsample(pre, 500)],
+        "inplay": [[ts, p] for ts, p in _downsample(inplay, 800)],
+        "stats": stats,
+        "chase_window": chase_window,
+        "innings_deliveries": innings_deliveries,
+        # logit P = a + b_market logit(market) + b_model logit(model); the client evaluates it at
+        # each in-play price update with the model's ball from INPLAY_BLEND_LAG_MS earlier.
+        "blend": ({**_inplay_blend_coefs(fmt), "lag_ms": INPLAY_BLEND_LAG_MS}
+                  if _inplay_blend_coefs(fmt) else None),
+        "source": "Betfair Exchange historical data (BASIC): last-traded prices, no volume",
+    })
 
 
 @app.route("/api/match/<match_id>/squads")
@@ -2052,7 +2131,9 @@ def get_match_squads(match_id):
     except (FileNotFoundError, ValueError) as e:
         return jsonify({"error": str(e)}), 404
 
-    defending_team_elo, chasing_team_elo = match_team_elos.get((format_type, str(match_id)), (None, None))
+    defending_team_elo, chasing_team_elo = (
+        MATCH_TEAM_ELOS[format_type].get(str(match_id), (None, None)) if format_type in MATCH_TEAM_ELOS else (None, None)
+    )
 
     # Weighted squad Elo (exact — the same columns the win-prob model trained on) + effective
     # Elo, using each team's point-in-time trailing baseline (excludes this match itself).
@@ -2436,11 +2517,52 @@ def get_accuracy_report():
 # --------------------------------------------------
 # BETTING — paper-bet ledger dashboard + pre-match value scanner
 # --------------------------------------------------
+def _tracker_for_period(period_id, inplay=False):
+    """Ledger for a betting period (?period=<id>); the live tracker when omitted/active.
+    Archived periods get a read-only-in-practice tracker over their frozen CSV.
+
+    inplay=True: the in-play blend book (src/betting/inplay_bettor.py) instead -- its own
+    ledger and £1,000, independent of the pre-match periods (never archived or reset by one),
+    so it is the same ledger whichever period is selected."""
+    entry, path, is_active = betting_periods.get_period(period_id)
+    if inplay:
+        from src.betting.inplay_bettor import LEDGER, STARTING_BANKROLL
+        return BetTracker(log_path=LEDGER, starting_bankroll=STARTING_BANKROLL, books=None), entry
+    if is_active:
+        return bet_tracker, entry
+    return BetTracker(log_path=path, starting_bankroll=entry["starting_bankroll"],
+                      books=entry.get("books")), entry
+
+
+def _inplay_arg():
+    """?book=inplay selects the in-play blend book (a separate ledger, not a gender book)."""
+    return (request.args.get("book") or "").strip().lower() == "inplay"
+
+
+def _period_arg():
+    raw = request.args.get("period")
+    return int(raw) if raw not in (None, "", "active") else None
+
+
+def _book_arg():
+    """?book=men|women selects one book (men's / women's models); omitted = combined."""
+    raw = (request.args.get("book") or "").strip().lower()
+    return raw if raw in BetTracker.BOOKS else None
+
+
 @app.route("/api/betting/summary")
 def betting_summary():
-    """Aggregate performance stats for the betting dashboard (bankroll, ROI, win rate, etc.)."""
+    """Aggregate performance stats for the betting dashboard (bankroll, ROI, win rate, etc.)
+    plus the per-format (per-model) breakdown. ?period=<id> selects an archived betting
+    period (default: the active one); ?book=men|women one book (default: combined)."""
     try:
-        return jsonify(bet_tracker.get_summary())
+        inplay = _inplay_arg()
+        tracker, entry = _tracker_for_period(_period_arg(), inplay=inplay)
+        book = None if inplay else _book_arg()
+        return jsonify({**tracker.get_summary(book=book), "period_id": entry["id"], "book": "inplay" if inplay else book,
+                        "books": tracker.books, "by_format": tracker.get_breakdown(book=book)})
+    except KeyError as e:
+        return jsonify({"error": str(e)}), 404
     except Exception as e:
         traceback.print_exc()
         return jsonify({"error": f"Could not load betting summary: {e}"}), 500
@@ -2448,15 +2570,69 @@ def betting_summary():
 
 @app.route("/api/betting/bets")
 def betting_bets():
-    """Full bet ledger (newest first) plus the starting bankroll, for the dashboard table + equity curve."""
+    """Full bet ledger (newest first) plus the starting bankroll, for the dashboard table + equity curve.
+    ?period=<id> selects an archived betting period (default: the active one)."""
     try:
+        inplay = _inplay_arg()
+        tracker, entry = _tracker_for_period(_period_arg(), inplay=inplay)
+        book = None if inplay else _book_arg()
         return jsonify({
-            "starting_bankroll": bet_tracker.starting_bankroll,
-            "bets": bet_tracker.get_all_bets(newest_first=True),
+            "period_id": entry["id"],
+            "book": "inplay" if inplay else book,
+            "starting_bankroll": tracker.starting_bankroll_for(book),
+            "bets": tracker.get_all_bets(newest_first=True, book=book),
         })
+    except KeyError as e:
+        return jsonify({"error": str(e)}), 404
     except Exception as e:
         traceback.print_exc()
         return jsonify({"error": f"Could not load bet ledger: {e}"}), 500
+
+
+@app.route("/api/betting/upcoming")
+def betting_upcoming():
+    """Eligible fixtures starting in the next 24h (?hours=), each with its latest recorded
+    Betfair prices + team-Elo model price, team-news watch status and -- once made -- the
+    team-news decision and bet. Reads the odds recorder's DB; makes no Betfair calls."""
+    try:
+        hours = min(max(float(request.args.get("hours", 24)), 1.0), 48.0)
+        return jsonify({
+            "fixtures": match_time_scanner.upcoming_eligible(hours=hours, bets=bet_tracker.get_all_bets()),
+            "toss_window_min": match_time_scanner.FAST_POLL_WINDOW_MIN,
+        })
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": f"Could not load upcoming fixtures: {e}"}), 500
+
+
+@app.route("/api/betting/periods", methods=["GET"])
+def betting_periods_list():
+    """All betting test periods, newest first (active one flagged), for the period selector."""
+    try:
+        return jsonify({"periods": betting_periods.list_periods()})
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": f"Could not load betting periods: {e}"}), 500
+
+
+@app.route("/api/betting/periods", methods=["POST"])
+def betting_periods_start():
+    """Archives the active period's ledger and starts a new, empty betting period.
+    Body: {name, notes?, starting_bankroll?, allow_pending?}. 409 while bets are pending."""
+    data = request.json or {}
+    try:
+        archived, new_active = betting_periods.start_new_period(
+            name=data.get("name", ""),
+            notes=data.get("notes", ""),
+            starting_bankroll=float(data.get("starting_bankroll") or betting_periods.DEFAULT_STARTING_BANKROLL),
+            allow_pending=bool(data.get("allow_pending", False)),
+        )
+        return jsonify({"archived": archived, "active": new_active})
+    except (ValueError, RuntimeError, FileExistsError, PermissionError) as e:
+        return jsonify({"error": str(e)}), 409
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": f"Could not start a new period: {e}"}), 500
 
 
 @app.route("/api/betting/scan", methods=["POST"])
@@ -2474,7 +2650,7 @@ def betting_scan():
             hours_ahead=int(data.get("hours_ahead", 48)),
             threshold=float(data.get("threshold", 0.03)),
             kelly_fraction=float(data.get("kelly_fraction", 0.25)),
-            bankroll=float(data.get("bankroll", bet_tracker.get_current_bankroll())),
+            # stakes are sized off bet_tracker's live bankroll inside run_scanner
             format_filter=str(data.get("format_filter", "both")),
             predictor=pre_match_predictor,
             tracker=bet_tracker,
@@ -2488,5 +2664,40 @@ def betting_scan():
         return jsonify({"error": f"Scan failed (Betfair unavailable or credentials missing): {e}"}), 502
 
 
+# --------------------------------------------------
+# PRE-GAME ODDS HISTORY — read side of scripts/run_odds_recorder.py
+# (markdowns/betting/pre_game_odds_tracking_plan.md Phase 4)
+# --------------------------------------------------
+@app.route("/api/odds/history")
+def odds_history():
+    """Betfair vs model pre-game odds for one fixture over the 48h before its start.
+
+    Query: team_a, team_b (ESPN names), format, start_time (ESPN ISO, optional). Points are a
+    step series (prices hold until the next point) oriented to ESPN's team order; a final
+    point repeats the last prices at the market's last pre-off sighting so the line runs up
+    to the present / the off. `available: false` means the recorder has never run;
+    `market: null` means no recorded Betfair market matched this fixture.
+    """
+    team_a = request.args.get("team_a", "")
+    team_b = request.args.get("team_b", "")
+    format_type = request.args.get("format", "t20")
+    start_time = request.args.get("start_time") or None
+    try:
+        store = OddsStore(read_only=True)
+    except FileNotFoundError:
+        return jsonify({"available": False, "market": None, "points": []})
+    try:
+        return jsonify(fixture_odds_payload(store, team_a, team_b, format_type, start_time))
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": f"Could not read odds history: {e}"}), 500
+    finally:
+        store.close()
+
+
 if __name__ == "__main__":
-    app.run(debug=True, host="127.0.0.1", port=5000)
+    # The auto-reloader runs this whole module twice -- a watcher parent plus the serving
+    # child -- so everything loaded at import was held in memory twice. Opt in only when
+    # editing code: FLASK_RELOAD=1 py app.py
+    app.run(debug=True, host="127.0.0.1", port=5000,
+            use_reloader=os.environ.get("FLASK_RELOAD") == "1")

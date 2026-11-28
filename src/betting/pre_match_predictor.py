@@ -6,6 +6,9 @@ from src.models.xgb_win_probability import XGBWinProbabilityModel
 from src.models.first_innings_predictor import FirstInningsPredictor
 from src.features.venue_aliases import resolve_venue_alias, clean_venue_string
 from src.features.venue_review_queue import queue_ambiguous_venue
+from src.utils.lazy_format import LazyByFormat
+
+PREDICTOR_FORMATS = ("t20", "od", "hnd", "t20w", "odw", "hndw")
 
 
 class PreMatchPredictor:
@@ -14,48 +17,20 @@ class PreMatchPredictor:
     using the trained XGBoost win probability models and Elo ratings.
     """
 
-    def __init__(self, processed_dir="data/processed"):
+    def __init__(self, processed_dir="data/processed", models=None, first_innings_models=None):
+        """models / first_innings_models: optional {format: fitted model} mappings to share
+        (e.g. app.py's own lazy model sets); default: this predictor's own lazy loaders."""
         self.processed_dir = Path(processed_dir)
         from src.data_processing.format_spec import spec as _spec
 
-        # Load T20, ODI, HND & T20W win probability models
-        print("Loading PreMatchPredictor models...")
-        self.t20_model = XGBWinProbabilityModel(format_type="t20")
-        self.t20_model.fit(None, cache_path=self.processed_dir / "t20_xgb_models.pkl")
-
-        self.od_model = XGBWinProbabilityModel(format_type="od")
-        self.od_model.fit(None, cache_path=self.processed_dir / "od_xgb_models.pkl")
-
-        self.hnd_model = XGBWinProbabilityModel(format_type="hnd")
-        self.hnd_model.fit(None, cache_path=self.processed_dir / "hnd_xgb_models.pkl")
-
-        self.t20w_model = XGBWinProbabilityModel(format_type="t20w")
-        self.t20w_model.fit(None, cache_path=self.processed_dir / "t20w_xgb_models.pkl")
-
-        self.odw_model = XGBWinProbabilityModel(format_type="odw")
-        self.odw_model.fit(None, cache_path=self.processed_dir / "odw_xgb_models.pkl")
-
-        self.hndw_model = XGBWinProbabilityModel(format_type="hndw")
-        self.hndw_model.fit(None, cache_path=self.processed_dir / "hndw_xgb_models.pkl")
-
-        # Load first innings target regressors
-        self.t20_first_innings = FirstInningsPredictor(format_type="t20")
-        self.t20_first_innings.fit(None, cache_path=self.processed_dir / "t20_first_innings_regressor.pkl")
-
-        self.od_first_innings = FirstInningsPredictor(format_type="od")
-        self.od_first_innings.fit(None, cache_path=self.processed_dir / "od_first_innings_regressor.pkl")
-
-        self.hnd_first_innings = FirstInningsPredictor(format_type="hnd")
-        self.hnd_first_innings.fit(None, cache_path=self.processed_dir / "hnd_first_innings_regressor.pkl")
-
-        self.t20w_first_innings = FirstInningsPredictor(format_type="t20w")
-        self.t20w_first_innings.fit(None, cache_path=self.processed_dir / "t20w_first_innings_regressor.pkl")
-
-        self.odw_first_innings = FirstInningsPredictor(format_type="odw")
-        self.odw_first_innings.fit(None, cache_path=self.processed_dir / "odw_first_innings_regressor.pkl")
-
-        self.hndw_first_innings = FirstInningsPredictor(format_type="hndw")
-        self.hndw_first_innings.fit(None, cache_path=self.processed_dir / "hndw_first_innings_regressor.pkl")
+        # Win-prob + first-innings models load LAZILY, per format, on first use
+        # (src/utils/lazy_format.py): the recorder only ever needs the formats Betfair is
+        # listing, and the first-innings regressors are never used by this class at all.
+        # Callers that already hold the models (app.py) pass them in so there is one copy.
+        self.models = models if models is not None else LazyByFormat(
+            self._load_win_prob_model, PREDICTOR_FORMATS, "pre-match win-prob model")
+        self.first_innings_models = first_innings_models if first_innings_models is not None else LazyByFormat(
+            self._load_first_innings_model, PREDICTOR_FORMATS, "pre-match first-innings model")
 
         # Load latest team Elo ratings
         self.t20_elos = self._extract_latest_team_elos(self.processed_dir / "t20_elo_ratings.parquet")
@@ -77,6 +52,16 @@ class PreMatchPredictor:
         self.t20w_venues = self._load_venue_averages(self.processed_dir / "t20w_venue_lookup.parquet", default_score=_spec("t20w")["default_venue_score"])
         self.odw_venues = self._load_venue_averages(self.processed_dir / "odw_venue_lookup.parquet", default_score=_spec("odw")["default_venue_score"])
         self.hndw_venues = self._load_venue_averages(self.processed_dir / "hndw_venue_lookup.parquet", default_score=_spec("hndw")["default_venue_score"])
+
+    def _load_win_prob_model(self, fmt):
+        model = XGBWinProbabilityModel(format_type=fmt)
+        model.fit(None, cache_path=self.processed_dir / f"{fmt}_xgb_models.pkl")
+        return model
+
+    def _load_first_innings_model(self, fmt):
+        model = FirstInningsPredictor(format_type=fmt)
+        model.fit(None, cache_path=self.processed_dir / f"{fmt}_first_innings_regressor.pkl")
+        return model
 
     def _extract_latest_team_elos(self, parquet_path):
         if not parquet_path.exists():
@@ -235,10 +220,8 @@ class PreMatchPredictor:
 
         target = custom_target if custom_target is not None else venue_avg
 
-        model = {
-            "hnd": self.hnd_model, "od": self.od_model, "t20w": self.t20w_model,
-            "odw": self.odw_model, "hndw": self.hndw_model,
-        }.get(fmt, self.t20_model)
+        # Index (not a {fmt: self.x_model} literal, which would load every format's model).
+        model = self.models[fmt] if fmt in self.models else self.models["t20"]
 
         # Squad-Elo overrides only apply when the caller supplied the full set -- a partial
         # set would silently mix a real squad Elo for one side with the other side's team-Elo
@@ -340,3 +323,11 @@ class PreMatchPredictor:
             "estimated_target": target,
             "format_type": fmt,
         }
+
+
+# Back-compat attributes (predictor.t20_model, predictor.od_first_innings, ...): each now
+# resolves through the lazy per-format mappings, so touching one loads only that format.
+for _f in PREDICTOR_FORMATS:
+    setattr(PreMatchPredictor, f"{_f}_model", property(lambda self, f=_f: self.models[f]))
+    setattr(PreMatchPredictor, f"{_f}_first_innings", property(lambda self, f=_f: self.first_innings_models[f]))
+del _f

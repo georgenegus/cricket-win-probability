@@ -1,0 +1,143 @@
+"""
+Phase 6 of markdowns/win_predictor/first_innings_continuity_fix_plan.md: how long should the
+first-innings model be blended towards its neighbours at the two joins?
+
+For each format, on Phase 3's cached frame and the trained model's OUT-OF-FOLD predictions
+(raw, no boundary rules), try ramp lengths (share of the innings' balls) and report:
+  * out-of-fold Brier overall and at the start / 50% / end checkpoints (the cost of the ramp);
+  * first-ball jump and last-ball jump (median, 90th percentile) -- the size of the step in the
+    line at ball 1 and at the final ball of a FULL innings (matches ending early are reported
+    separately: their last state is flagged final and takes the chase view in one step);
+  * mean absolute ball-to-ball move in the middle overs (30-75% of balls): the benchmark for
+    "no bigger than an ordinary ball".
+
+Selection rule (printed, and written to outputs/research/first_innings_ramp_sweep.md):
+the SHORTEST ramp whose median first-ball and last-ball jumps are both within 2x the mean
+middle-overs move, and whose overall Brier is within +0.002 of the unramped model; if none
+meets the jump target, the one with the smallest jumps inside the Brier tolerance.
+
+    py scripts/fi_ramp_sweep.py --formats t20 t20w od odw hnd hndw
+"""
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import argparse  # noqa: E402
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+RESEARCH = ROOT / "data/processed/research"
+OUT = ROOT / "outputs/research/first_innings_ramp_sweep.md"
+FRACTIONS = [0.0, 0.05, 0.10, 0.15, 0.25]
+BRIER_TOL = 0.002
+JUMP_FACTOR = 2.0
+FMT_NAMES = {"t20": "Men's T20", "t20w": "Women's T20", "od": "Men's ODI", "odw": "Women's ODI",
+             "hnd": "Men's Hundred", "hndw": "Women's Hundred"}
+
+
+def brier(p, y):
+    return float(np.mean((np.asarray(p, float) - np.asarray(y, float)) ** 2))
+
+
+def evaluate(frame, raw, total, fraction):
+    from src.models.first_innings_win_model import blend_neighbours
+
+    k = round(fraction * total)
+    final = frame["is_final_state"].astype(bool).values
+    p = blend_neighbours(raw, frame["balls_remaining"].values, total, frame["p_prematch"].values,
+                         frame["chase_view"].values, final, k)
+    y = frame["y"].values
+    faced = total - frame["balls_remaining"].values
+    frac = faced / total
+    start = frame["is_start_state"].values
+    out = {"k": k, "brier": brier(p, y)}
+    for name, mask in (("start", start), ("mid", (~start) & (np.abs(frac - 0.5) < 0.02)), ("end", final)):
+        out[f"brier_{name}"] = brier(p[mask], y[mask]) if mask.any() else np.nan
+    first_j, last_j, mid_moves, early_last = [], [], [], []
+    mid_idx = (frac > 0.30) & (frac <= 0.75)
+    ids = frame["match_id"].values
+    bounds = np.flatnonzero(np.r_[True, ids[1:] != ids[:-1], True])
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        if b - a < 4:
+            continue
+        pv = p[a:b]
+        first_j.append(abs(pv[1] - pv[0]))                       # before ball 1 -> after ball 1
+        full = frame["balls_remaining"].values[b - 2] <= 1 and frame["wickets_lost"].values[b - 2] < 10 or \
+            frame["balls_remaining"].values[b - 1] <= 0 or frame["wickets_lost"].values[b - 1] >= 10
+        (last_j if full else early_last).append(abs(pv[-1] - pv[-2]))
+        d = np.abs(np.diff(pv))[mid_idx[a + 1:b]]
+        mid_moves.extend(d.tolist())
+    out.update(first_med=float(np.median(first_j)), first_p90=float(np.quantile(first_j, 0.9)),
+               last_med=float(np.median(last_j)), last_p90=float(np.quantile(last_j, 0.9)),
+               early_last_med=float(np.median(early_last)) if early_last else np.nan, n_early=len(early_last),
+               mid_move=float(np.mean(mid_moves)))
+    return out
+
+
+def choose(rows):
+    base = rows[0]["brier"]
+    ok = [r for r in rows if r["brier"] <= base + BRIER_TOL]
+    meeting = [r for r in ok if r["first_med"] <= JUMP_FACTOR * r["mid_move"] and r["last_med"] <= JUMP_FACTOR * r["mid_move"]]
+    if meeting:
+        return min(meeting, key=lambda r: r["k"]), True
+    return min(ok, key=lambda r: max(r["first_med"], r["last_med"])), False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--formats", nargs="+", default=["t20", "t20w", "od", "odw", "hnd", "hndw"])
+    args = ap.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    from src.data_processing.first_innings_win_states import mark_final_states
+    from src.data_processing.format_spec import spec
+    from src.models import first_innings_win_model as fm
+
+    lines = ["# First-Innings Win Predictor: Ramp Sweep (continuity fix Phase 6)", "",
+             "> Generated by `scripts/fi_ramp_sweep.py`. Out-of-fold predictions; the model is blended towards the pre-match model over the first k balls and "
+             "towards the chase model over the last k balls (k = share of the innings' balls). 'Mid move' = mean absolute ball-to-ball move in the middle overs; "
+             f"target: median first- and last-ball jumps within {JUMP_FACTOR:.0f}x that, with overall Brier within +{BRIER_TOL} of no ramp.", ""]
+    chosen = {}
+    for fmt in args.formats:
+        total = float(spec(fmt)["total_balls"])
+        frame = pd.read_parquet(RESEARCH / f"fi_frame_{fmt}.parquet")
+        if "is_final_state" not in frame:
+            frame = mark_final_states(frame)
+        model = fm.FirstInningsWinModel(format_type=fmt)
+        with contextlib.redirect_stdout(io.StringIO()):
+            model.fit(None, cache_path=str(ROOT / f"data/processed/{fmt}_first_innings_win.pkl"))
+        model.ANCHOR_BOUNDARIES = False
+        raw = model.predict_batch(frame)
+        rows = [evaluate(frame, raw, total, f) for f in FRACTIONS]
+        pick, met = choose(rows)
+        chosen[fmt] = (pick["k"] / total, met)
+        lines += [f"## {FMT_NAMES[fmt]} ({fmt})", "",
+                  "| Ramp (balls) | Brier | Start | 50% | End | First-ball jump (median / p90) | Last-ball jump (median / p90) | Mid move | Jumps / mid move |",
+                  "|---:|---:|---:|---:|---:|---|---|---:|---:|"]
+        for r in rows:
+            mark = " **<-**" if r is pick else ""
+            lines.append(f"| {r['k']}{mark} | {r['brier']:.4f} | {r['brier_start']:.4f} | {r['brier_mid']:.4f} | {r['brier_end']:.4f} | "
+                         f"{r['first_med']:.4f} / {r['first_p90']:.4f} | {r['last_med']:.4f} / {r['last_p90']:.4f} | {r['mid_move']:.4f} | "
+                         f"{r['first_med'] / r['mid_move']:.1f}x / {r['last_med'] / r['mid_move']:.1f}x |")
+        lines += ["", f"Innings ending early ({pick['n_early']} matches): median last-step {pick['early_last_med']:.4f}. "
+                  f"Selected: {pick['k']} balls ({pick['k'] / total:.0%} of the innings); jump target "
+                  f"{'MET' if met else 'NOT MET within the Brier tolerance'}.", ""]
+        print(f"[{fmt}] selected {pick['k']} balls ({pick['k'] / total:.0%}), target {'met' if met else 'not met'}; "
+              f"jumps {pick['first_med']:.4f}/{pick['last_med']:.4f} vs mid move {pick['mid_move']:.4f}; Brier {pick['brier']:.4f} "
+              f"(unramped {rows[0]['brier']:.4f})", flush=True)
+    lines += ["## Selected RAMP_FRACTION", "", "```", "RAMP_FRACTION = {" + ", ".join(f'"{f}": {v[0]:.2f}' for f, v in chosen.items()) + "}", "```"]
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text("\n".join(lines), encoding="utf-8")
+    print(f"wrote {OUT}")
+
+
+if __name__ == "__main__":
+    main()

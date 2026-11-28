@@ -40,7 +40,7 @@ class InPlayScanner:
         min_liquidity: float = 100.0,
         max_std_dev: float = 0.10,
         kelly_fraction: float = 0.15,
-        starting_bankroll: float = 1000.0,
+        starting_bankroll: Optional[float] = None,  # None -> active betting period's
         betfair_client: Optional[BetfairClient] = None,
         bet_tracker: Optional[BetTracker] = None,
         use_dashboard: bool = False,
@@ -51,7 +51,7 @@ class InPlayScanner:
         self.min_liquidity = float(min_liquidity)
         self.max_std_dev = float(max_std_dev)
         self.kelly_fraction = float(kelly_fraction)
-        self.starting_bankroll = float(starting_bankroll)
+        self.starting_bankroll = None if starting_bankroll is None else float(starting_bankroll)
         self.use_dashboard = use_dashboard
 
         self.betfair = betfair_client
@@ -333,7 +333,8 @@ def main():
     parser.add_argument("--mode", type=str, default="paper", choices=["paper", "live"], help="Execution mode")
     parser.add_argument("--feed", type=str, default="espn", choices=["espn", "manual"], help="Scorecard feed source")
     parser.add_argument("--min-edge", type=float, default=0.05, help="Minimum edge threshold (default 0.05)")
-    parser.add_argument("--bankroll", type=float, default=1000.0, help="Starting bankroll £")
+    parser.add_argument("--bankroll", type=float, default=None,
+                        help="Override starting bankroll £ (default: the active betting period's)")
     parser.add_argument("--poll-interval", type=float, default=10.0, help="Poll interval in seconds")
     parser.add_argument("--dashboard", action="store_true", help="Enable rich terminal UI dashboard")
 

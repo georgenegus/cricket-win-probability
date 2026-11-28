@@ -7,16 +7,30 @@ class ValueDetector:
     detects value bets, and computes Kelly criterion stakes.
     """
 
-    def __init__(self, min_edge=0.03, kelly_fraction=0.25, commission=0.05):
+    # Claimed edges above this are rejected as model error, not value. Period-1 paper trading
+    # (20 Jul - 4 Nov 2026) showed P&L getting WORSE as the claimed edge grew: bets the model
+    # rated 15%+ better than a liquid Betfair market won 20-27% of the time against a claimed
+    # 65-68%. Large disagreements with the exchange were wrong team matches, thin ratings or
+    # missing information -- adverse selection, and Kelly put the most money on them.
+    DEFAULT_MAX_EDGE = 0.10
+
+    def __init__(self, min_edge=0.03, kelly_fraction=0.25, commission=0.05, max_edge=DEFAULT_MAX_EDGE):
         """
         Args:
             min_edge (float): Minimum edge (model_prob - fair_prob) to flag value bet. Default 3%.
             kelly_fraction (float): Fraction of Kelly criterion to stake. Default 0.25 (quarter Kelly).
             commission (float): Betfair commission on net winnings. Default 5% (0.05).
+            max_edge (float): Maximum believable edge. Anything above is rejected (not bet).
+                Default 10%. Pass None to disable the cap.
         """
         self.min_edge = float(min_edge)
         self.kelly_fraction = float(kelly_fraction)
         self.commission = float(commission)
+        self.max_edge = None if max_edge is None else float(max_edge)
+
+    def edge_exceeds_cap(self, edge):
+        """True when a claimed edge is above the believable maximum (so must not be bet)."""
+        return self.max_edge is not None and float(edge) > self.max_edge
 
     @staticmethod
     def odds_to_implied_prob(decimal_odds):
@@ -47,13 +61,17 @@ class ValueDetector:
             {
                 "edge": float,
                 "is_value": bool,
-                "confidence": str  # "strong", "moderate", "none"
+                "confidence": str,  # "strong", "moderate", "none", "rejected"
+                "rejected": bool,   # edge above max_edge -> treated as model error, not bet
             }
         """
         edge = float(model_prob - fair_market_prob)
-        is_value = edge >= self.min_edge
+        rejected = self.edge_exceeds_cap(edge)
+        is_value = edge >= self.min_edge and not rejected
 
-        if edge >= 0.06:
+        if rejected:
+            confidence = "rejected"
+        elif edge >= 0.06:
             confidence = "strong"
         elif edge >= self.min_edge:
             confidence = "moderate"
@@ -64,6 +82,7 @@ class ValueDetector:
             "edge": round(edge, 4),
             "is_value": is_value,
             "confidence": confidence,
+            "rejected": rejected,
         }
 
     def kelly_stake(self, model_prob, decimal_odds):
@@ -142,6 +161,12 @@ class ValueDetector:
             recommendation = f"BACK {team_a} @ {back_odds_a} (edge: +{val_a['edge']:.1%}, stake: {kelly_a:.1%} bankroll)"
         elif val_b["is_value"]:
             recommendation = f"BACK {team_b} @ {back_odds_b} (edge: +{val_b['edge']:.1%}, stake: {kelly_b:.1%} bankroll)"
+        elif val_a["rejected"] or val_b["rejected"]:
+            team, val = (team_a, val_a) if val_a["rejected"] else (team_b, val_b)
+            recommendation = (
+                f"No bet: claimed edge on {team} +{val['edge']:.1%} exceeds the "
+                f"{self.max_edge:.0%} cap (likely model error)."
+            )
 
         return {
             "team_a": team_a,
@@ -159,6 +184,8 @@ class ValueDetector:
             "edge_b": val_b["edge"],
             "is_value_a": val_a["is_value"],
             "is_value_b": val_b["is_value"],
+            "edge_rejected_a": val_a["rejected"],
+            "edge_rejected_b": val_b["rejected"],
             "kelly_stake_a": kelly_a,
             "kelly_stake_b": kelly_b,
             "recommended_action": recommendation,

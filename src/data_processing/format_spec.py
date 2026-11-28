@@ -1,6 +1,8 @@
 """
 Format Spec - Single source of truth for per-format ball geometry and phase edges.
 """
+import re
+from typing import Optional
 
 # `innings_total_sd` -- standard deviation of FIRST-INNINGS TOTALS, measured 2026-08-11 over each
 # format's own full-length innings only (whole quota bowled, or all out -- the same population
@@ -279,7 +281,8 @@ def spec(format_type: str) -> dict:
 # market / league names). Order matters: Hundred is checked first (its venues also
 # host T20s), then ODI, then T20, defaulting to T20 when nothing matches.
 _HND_KEYWORDS = ["hundred", "100-ball", "100 ball", "the hundred"]
-_OD_KEYWORDS = ["odi", "one-day", "one day", "50 over", "50-over", "metro bank",
+_ODI_WORD_RE = re.compile(r"\bodis?\b")
+_OD_KEYWORDS = ["one-day", "one day", "50 over", "50-over", "metro bank",
                 "royal london", "list a", "1-day"]
 _T20_KEYWORDS = ["t20", "twenty20", "blast", "ipl", "cpl", "bbl", "psl", "sa20",
                  "ilt20", "mlc", "lpl", "bpl", "super smash"]
@@ -294,7 +297,9 @@ def infer_format(text: str) -> str:
     t = (text or "").lower()
     if any(kw in t for kw in _HND_KEYWORDS):
         return "hnd"
-    if any(kw in t for kw in _OD_KEYWORDS):
+    # "odi" needs a word boundary: as a bare substring it matches the Indian state team
+    # "Odisha", which sent Syed Mushtaq Ali Trophy (T20) fixtures to the ODI model.
+    if _ODI_WORD_RE.search(t) or any(kw in t for kw in _OD_KEYWORDS):
         return "od"
     if any(kw in t for kw in _T20_KEYWORDS):
         return "t20"
@@ -371,3 +376,52 @@ def classify_espn_event(event_type: str, class_card: str, fallback_text: str = "
     if not is_women:
         return base
     return f"{base}w"
+
+
+# Betfair market classification (pre_game_odds_tracking_plan.md Phase 1). Betfair carries no
+# structured format/gender field, only free text, so this mirrors classify_espn_event's
+# contract (a modelled format code, or None to exclude) from event/competition/runner text.
+# Two gaps infer_format() alone leaves open on Betfair's catalogue, both seen in real data
+# (2026-11-15): (1) it returns men's codes only, so "Zimbabwe W v Pakistan W" (ICC Women's
+# Emerging Nations Trophy) and WBBL fixtures would be priced by the MEN'S model; (2) it
+# defaults unknown text to 't20', so "Abu Dhabi T10" would be priced as a T20.
+_BETFAIR_UNSUPPORTED_PATTERNS = [
+    r"\btests?\b", r"\btest matches\b", r"\bt10\b", r"\b10 ?overs?\b", r"\bfirst[- ]class\b",
+    r"\bsheffield shield\b", r"\branji\b", r"\bcounty championship\b", r"\b[45][- ]day\b",
+    r"\bsixes\b", r"\b6 ?a ?side\b",
+    # Development-squad competitions (e.g. "ICC Women's Emerging Nations Trophy") list
+    # their sides under the plain national name ("Sri Lanka W"), but they are not the
+    # national XI our Elo rates -- a 2026-11-15 test scan priced UAE W at 61% vs Betfair's
+    # 12% there. Same reasoning as the A-team guard in odds_recorder.best_team_match.
+    r"\bemerging\b",
+]
+_BETFAIR_WOMEN_RUNNER_RE = re.compile(r"\s(?:w|women)$", re.IGNORECASE)
+
+
+def classify_betfair_market(event_name: str, competition_name: str, runner_names) -> Optional[str]:
+    """Classifies a Betfair MATCH_ODDS market into a modelled format code, or None when it is
+    a match type we don't model (Test, T10, first-class, sixes) or not a two-runner market
+    (Tests carry a third "The Draw" runner).
+
+    Women's fixtures are detected from the competition/event text ("Women's", WBBL, WPL) or
+    from Betfair's own runner convention of suffixing every women's side with " W"
+    ("Sydney Thunder W") -- both runners must carry it, so a men's side whose name happens to
+    end in "W" can't flip a fixture on its own.
+    """
+    runner_names = [str(r or "") for r in (runner_names or [])]
+    if len(runner_names) != 2:
+        return None
+    text = f"{event_name or ''} {competition_name or ''}".lower()
+    if any(re.search(p, text) for p in _BETFAIR_UNSUPPORTED_PATTERNS):
+        return None
+    is_women = _is_women_event("", text) or all(
+        _BETFAIR_WOMEN_RUNNER_RE.search(r.strip()) for r in runner_names
+    )
+    base = infer_format(text)
+    return f"{base}w" if is_women else base
+
+
+def strip_betfair_gender_suffix(runner_name: str) -> str:
+    """'Sydney Thunder W' -> 'Sydney Thunder'. Women's Elo pools store plain team names, so
+    the suffix must go before fuzzy matching against them."""
+    return _BETFAIR_WOMEN_RUNNER_RE.sub("", str(runner_name or "").strip())

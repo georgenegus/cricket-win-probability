@@ -94,9 +94,39 @@ def _calibration_buckets(sample_clf: pd.DataFrame) -> list:
     return out
 
 
+def evaluate_first_innings_win(format_type, states, meta_df, player_elo_df, reg_model, model_dir=None,
+                               chase_model=None):
+    """first_innings_win_predictor_plan.md Phase 4: out-of-fold Brier of the first-innings win
+    predictor (P side batting first wins) on every first-innings state plus one start-of-innings
+    state per match, overall and per phase ("start" = before the first ball). Returns None when
+    no {fmt}_first_innings_win.pkl exists, so formats/branches without the model are unaffected.
+    A candidate directory without its own copy falls back to the production model (the refit
+    gate then checks it against the candidate score regressor's stacked feature)."""
+    from src.data_processing.first_innings_win_states import prepare_first_innings_frame
+    from src.models.first_innings_win_model import FirstInningsWinModel
+
+    name = f"{format_type}_first_innings_win.pkl"
+    path = Path(model_dir) / name if model_dir is not None and (Path(model_dir) / name).exists() \
+        else PROJECT_ROOT / "data" / "processed" / name
+    if not path.exists():
+        return None
+    if chase_model is None:
+        chase_model = XGBWinProbabilityModel(format_type=format_type)
+        chase_model.fit(None, cache_path=str(PROJECT_ROOT / "data" / "processed" / f"{format_type}_xgb_models.pkl"))
+    frame = prepare_first_innings_frame(states, meta_df, player_elo_df, reg_model, chase_model, format_type)
+    model = FirstInningsWinModel(format_type=format_type)
+    model.fit(None, cache_path=str(path))
+    err = (model.predict_batch(frame) - frame["y"].values) ** 2
+    phase = np.where(frame["is_start_state"].values, "start", frame["phase"].astype(str).values)
+    per_phase = {str(ph): round(float(err[phase == ph].mean()), 6) for ph in sorted(set(phase))}
+    return {"overall_brier": round(float(err.mean()), 6), "sample_size": int(len(frame)),
+            "matches": int(frame["match_id"].nunique()), "per_phase_brier": per_phase}
+
+
 def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool = True,
                            include_calibration: bool = False,
-                           source: str = rating_source.DEFAULT_RATING_SOURCE) -> dict:
+                           source: str = rating_source.DEFAULT_RATING_SOURCE,
+                           model_dir=None) -> dict:
     """
     Evaluates both regressor and win probability models for a given format type ('t20' or 'od').
     By default, evaluates Win Probability on the full second-innings dataset to guarantee exact metrics.
@@ -113,7 +143,19 @@ def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool
     both arms" design scripts/measure_rating_swap_brier.py validated the swap on). Model cache
     paths get a `_{source}` suffix so a non-elo run can never read or overwrite the deployed
     Elo artifacts.
+
+    model_dir: additive, default None (production data/processed paths, unchanged). When set,
+    the regressor + classifier pickles are read from that directory instead -- used by
+    scripts/refit_and_gate.py to score freshly refit CANDIDATE models with this exact gate
+    before promoting them. The pickles must already exist there (never trained here).
     """
+    if model_dir is not None:
+        if source != rating_source.DEFAULT_RATING_SOURCE:
+            raise ValueError("model_dir is only supported for the default rating source")
+        for stem in ("first_innings_regressor", "xgb_models"):
+            p = Path(model_dir) / f"{format_type}_{stem}.pkl"
+            if not p.exists():
+                raise FileNotFoundError(f"Candidate model missing: {p}")
     fmt_spec = spec(format_type)
     # form_window=15 for every format, matching production (cricsheet_importer.retrain_full)
     # exactly. Was previously 5 for non-t20 formats -- harmless while od/hnd were frozen, but
@@ -177,7 +219,7 @@ def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool
 
     # --- 1. Regressor Evaluation (Innings 1) ---
     reg_cache_name = f"{format_type}{source_suffix}_first_innings_regressor.pkl"
-    reg_cache_path = PROJECT_ROOT / "data" / "processed" / reg_cache_name
+    reg_cache_path = (Path(model_dir) if model_dir is not None else PROJECT_ROOT / "data" / "processed") / reg_cache_name
     reg_model = FirstInningsPredictor(format_type=format_type)
     reg_model.fit(states, cache_path=str(reg_cache_path))
 
@@ -200,10 +242,11 @@ def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool
 
     # --- 2. Win Probability Classifier Evaluation (Innings 2) ---
     clf_cache_name = f"{format_type}{source_suffix}_xgb_models.pkl"
-    clf_cache_path = PROJECT_ROOT / "data" / "processed" / clf_cache_name
+    clf_cache_path = (Path(model_dir) if model_dir is not None else PROJECT_ROOT / "data" / "processed") / clf_cache_name
     # Legacy unsuffixed t20 fallback -- only meaningful for the default Elo source, since no
     # such legacy file has ever existed for a rating-source-toggle model.
-    if not clf_cache_path.exists() and format_type == "t20" and source == rating_source.DEFAULT_RATING_SOURCE:
+    if (not clf_cache_path.exists() and format_type == "t20" and model_dir is None
+            and source == rating_source.DEFAULT_RATING_SOURCE):
         clf_cache_path = PROJECT_ROOT / "data" / "processed" / "xgb_models.pkl"
 
     clf_model = XGBWinProbabilityModel(format_type=format_type)
@@ -229,6 +272,12 @@ def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool
     # memory profile on this 7.7GB box is unchanged.
     calibration = _calibration_buckets(sample_clf) if include_calibration else None
 
+    # Additive (first_innings_win_predictor_plan.md Phase 4): only when the model exists and the
+    # default rating source is in use; the two blocks above are computed exactly as before.
+    first_innings_win = (evaluate_first_innings_win(format_type, states, meta_df, player_elo_df, reg_model, model_dir,
+                                                    chase_model=clf_model)
+                         if source == rating_source.DEFAULT_RATING_SOURCE else None)
+
     del deliveries, elo_df, venue_df, meta_df, player_elo_df, phase_elo_df, states
     gc.collect()
 
@@ -247,6 +296,8 @@ def evaluate_format_models(format_type: str, seed: int = 42, evaluate_full: bool
     }
     if calibration is not None:
         result["calibration"] = calibration
+    if first_innings_win is not None:
+        result["first_innings_win"] = first_innings_win
     return result
 
 
@@ -283,6 +334,51 @@ def generate_baseline(baseline_path: Path = None, tolerance: dict = None):
     print(f"\nWrote fresh baseline to {baseline_path}")
     print("Run 'py tests/regression_test.py' (no flags) after future changes to confirm no regression.")
     return result
+
+
+def baseline_failures(actual: dict, expected: dict, tolerance: dict) -> list:
+    """
+    The gate's pass/fail rule as data: one message per breached limit, [] if everything passes.
+    Same checks and tolerances as _verify_metrics / print_comparison_report (overall + per-phase
+    Brier, overall + per-phase first-innings MAE) -- used by scripts/refit_and_gate.py.
+    """
+    failures = []
+    wp_a, wp_e = actual["win_probability"], expected["win_probability"]
+    fi_a, fi_e = actual["first_innings"], expected["first_innings"]
+
+    def check(name, act, exp, tol_key):
+        limit = exp + tolerance[tol_key]
+        if act > limit:
+            failures.append(f"{name}: {act:.6f} > {limit:.6f} (baseline {exp:.6f})")
+
+    check("overall Brier", wp_a["overall_brier"], wp_e["overall_brier"], "overall_brier_max_increase")
+    for phase, exp in wp_e["per_phase_brier"].items():
+        check(f"phase '{phase}' Brier", wp_a["per_phase_brier"].get(phase, 0.0), exp, "phase_brier_max_increase")
+    check("first-innings MAE", fi_a["overall_mae"], fi_e["overall_mae"], "overall_mae_max_increase")
+    for phase, exp in fi_e["per_phase_mae"].items():
+        check(f"phase '{phase}' MAE", fi_a["per_phase_mae"].get(phase, 0.0), exp, "phase_mae_max_increase")
+    failures += first_innings_win_failures(actual, expected, tolerance)
+    return failures
+
+
+def first_innings_win_failures(actual: dict, expected: dict, tolerance: dict) -> list:
+    """Gate for the first-innings win predictor's block (only when a baseline for it is locked):
+    same Brier tolerances as the chase model."""
+    exp = expected.get("first_innings_win")
+    if exp is None:
+        return []
+    act = actual.get("first_innings_win")
+    if act is None:
+        return ["first-innings win: baseline locked but the model is missing"]
+    out = []
+    if act["overall_brier"] > exp["overall_brier"] + tolerance["overall_brier_max_increase"]:
+        out.append(f"first-innings win Brier: {act['overall_brier']:.6f} > "
+                   f"{exp['overall_brier'] + tolerance['overall_brier_max_increase']:.6f} (baseline {exp['overall_brier']:.6f})")
+    for phase, e in exp["per_phase_brier"].items():
+        a = act["per_phase_brier"].get(phase, 0.0)
+        if a > e + tolerance["phase_brier_max_increase"]:
+            out.append(f"first-innings win phase '{phase}' Brier: {a:.6f} > {e + tolerance['phase_brier_max_increase']:.6f} (baseline {e:.6f})")
+    return out
 
 
 class TestModelRegression(unittest.TestCase):
@@ -350,6 +446,10 @@ class TestModelRegression(unittest.TestCase):
                 f"[{label}] Phase '{phase}' MAE regressed from {exp_p_mae:.2f} to {act_p_mae:.2f} (Max allowed: {max_p_mae:.2f})"
             )
 
+        # 3. First-innings win predictor (only once its baseline is locked)
+        fiw = first_innings_win_failures(actual, expected, self.tolerance)
+        self.assertEqual(fiw, [], f"[{label}] " + "; ".join(fiw))
+
 
 def print_comparison_report(baseline_metrics: dict):
     print("\n==================================================")
@@ -408,6 +508,18 @@ def print_comparison_report(baseline_metrics: dict):
             p_mae_status = "PASS" if p_mae_passed else "FAIL [REGRESSION]"
             print(f"    Phase '{phase:<9}' : {act_p_mae:.2f} (Baseline: {exp_p_mae:.2f} | Diff: {p_mae_diff:+.2f}) [{p_mae_status}]")
 
+        # First-innings win predictor (first_innings_win_predictor_plan.md Phase 4)
+        if "first_innings_win" in expected:
+            fiw_fail = first_innings_win_failures(actual, expected, tolerance)
+            if fiw_fail:
+                all_passed = False
+            a = actual.get("first_innings_win") or {}
+            e = expected["first_innings_win"]
+            print(f"  First-Innings Win Brier: {a.get('overall_brier', float('nan')):.6f} (Baseline: {e['overall_brier']:.6f}) "
+                  f"[{'PASS' if not fiw_fail else 'FAIL [REGRESSION]'}]")
+            for msg in fiw_fail:
+                print(f"    {msg}")
+
     print("\n==================================================")
     if all_passed:
         print("ALL REGRESSION CHECKS PASSED SUCCESSFULLY [0 REGRESSIONS DETECTED]")
@@ -422,13 +534,37 @@ def print_comparison_report(baseline_metrics: dict):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--generate", action="store_true", help="Lock a fresh baseline from the current full corpus (overwrites baseline_metrics.json).")
+    parser.add_argument("--lock-first-innings-win", nargs="+", default=None, metavar="FORMAT",
+                        help="Lock ONLY the first_innings_win block for these formats (or 'all'), leaving every "
+                             "existing block (win probability, first-innings MAE) exactly as locked.")
     parser.add_argument("--generate-format", type=str, default=None,
                          help="Lock/update the baseline for a single format only (e.g. t20w), preserving every other format's existing baseline entry.")
     args = parser.parse_args()
 
     baseline_file = PROJECT_ROOT / "data" / "processed" / "baseline_metrics.json"
 
-    if args.generate_format:
+    if args.lock_first_innings_win:
+        baseline = load_baseline_metrics(baseline_file)
+        fmts = ACTIVE_FORMATS if args.lock_first_innings_win == ["all"] else args.lock_first_innings_win
+        for fmt in fmts:
+            print(f"--- Locking first_innings_win for {fmt} (other blocks untouched) ---")
+            fresh = evaluate_format_models(fmt, evaluate_full=True)
+            if "first_innings_win" not in fresh:
+                print(f"  no {fmt}_first_innings_win.pkl -- skipped")
+                continue
+            baseline.setdefault(fmt, {})["first_innings_win"] = fresh["first_innings_win"]
+            print(f"  First-Innings Win Brier: {fresh['first_innings_win']['overall_brier']:.6f} "
+                  f"({fresh['first_innings_win']['matches']:,} matches) {fresh['first_innings_win']['per_phase_brier']}")
+            for block in ("win_probability", "first_innings"):
+                old = (baseline.get(fmt) or {}).get(block)
+                if old is not None:
+                    key = "overall_brier" if block == "win_probability" else "overall_mae"
+                    print(f"  (info) {block} {key}: locked {old[key]} vs fresh {fresh[block][key]} -- NOT re-locked")
+            with open(baseline_file, "w") as f:
+                json.dump(baseline, f, indent=2)
+        print(f"Wrote first_innings_win block(s) to {baseline_file}")
+        sys.exit(0)
+    elif args.generate_format:
         fmt = args.generate_format
         baseline = load_baseline_metrics(baseline_file) if baseline_file.exists() else {"tolerance": DEFAULT_TOLERANCE}
         print(f"--- Locking baseline for single format: {fmt} ---")
