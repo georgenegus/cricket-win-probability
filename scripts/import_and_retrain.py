@@ -8,6 +8,9 @@ Cadence:
   - Every 2 weeks (14 days) per format: genuine model refit via scripts/refit_and_gate.py (one
     subprocess per format). Candidates are gated against the locked regression + Monte Carlo
     baselines and promoted only if every check passes; otherwise production is kept.
+  - Tests (men's, "tst") on their own clock: after 5 new Tests, or 30 days with any waiting,
+    scripts/refit_tst.py rebuilds, refits, gates and promotes only on a pass. A failure here never
+    stops the limited-overs formats.
 
 Catch-up guarantees (state in data/betting/import_state.json):
   - Import window: by default (--days auto) the download window is chosen from the last
@@ -67,6 +70,10 @@ REFIT_MIN_COMMIT_GB = float(os.environ.get("REFIT_MIN_COMMIT_GB", "4"))
 # about 1 GB spare for the rest of the machine.
 RATINGS_MIN_COMMIT_GB = {"t20": 2.5, "od": 2.5, "t20w": 2.5, "odw": 1.5, "hnd": 1.5, "hndw": 1.5}
 
+# Commit headroom needed before a Test retrain (scripts/refit_tst.py: rebuild, refit and gate).
+# Measured 2026-11-28 on a full run: peak 3.7 GB in the main process, 11 minutes. 5 GB leaves about
+# 1 GB spare, as for the ratings thresholds above.
+TST_MIN_COMMIT_GB = float(os.environ.get("TST_MIN_COMMIT_GB", "5"))
 
 
 def _parse_iso(value):
@@ -170,6 +177,60 @@ def _lightweight_retrain(fmt: str) -> bool:
     return enough
 
 
+def _tst_step(state: dict, args, new_tst: int) -> str:
+    """
+    The Test model's own retrain clock and refit (test_match_win_predictor_plan.md, Phase 12). Tests
+    are sparse and the model is not limited-overs-shaped, so it isn't part of RETRAIN_FORMATS: it
+    retrains after tst_retrain.RETRAIN_AFTER_NEW_TESTS new Tests, or monthly if any are waiting, and
+    scripts/refit_tst.py promotes the result only if it passes its gates.
+
+    Returns "not_due" | "queued" | "dry_run" | "promoted" | "gate_failed" | "deferred" | "error".
+    Never raises: nothing here may stop the limited-overs formats.
+    """
+    try:
+        from src.models import tst_retrain
+
+        pending = len(tst_retrain.pending_tests())
+        if args.dry_run:
+            # Nothing was written, so the new downloads aren't on disk yet: count them too.
+            due, reason = tst_retrain.retrain_due(state, pending + new_tst)
+            print(f"\n[DRY RUN] Test: {new_tst} new Test matches would be imported; {pending} already imported are not in the "
+                  f"model. Retrain due after this import: {'yes' if due else 'no'} ({reason}).")
+            return "dry_run"
+
+        due, reason = tst_retrain.retrain_due(state, pending)
+        if args.retrain_full:
+            due, reason = True, "requested with --retrain-full"
+        if not due:
+            print(f"\n[TST] No retrain: {reason}.")
+            return "not_due"
+        if args.skip_retrain:
+            print(f"\n[TST] Retrain due ({reason}); --skip-retrain leaves it for the next run.")
+            return "queued"
+        headroom = _available_commit_gb()
+        if headroom is not None and headroom < TST_MIN_COMMIT_GB:
+            print(f"\n[TST] [!] Retrain due ({reason}) but only {headroom:.1f} GB commit headroom (< {TST_MIN_COMMIT_GB} GB) -- "
+                  f"deferred to the next run.")
+            return "deferred"
+
+        print(f"\n[TST] Retrain due ({reason})...")
+        script = Path(__file__).resolve().parent / "refit_tst.py"
+        sys.stdout.flush()
+        rc = subprocess.run([sys.executable, "-u", str(script)]).returncode
+        sys.stdout.flush()
+        if rc not in (0, EXIT_GATE_FAILED):
+            print(f"[TST] [!] Retrain did not complete (exit {rc}); production kept, still due next run.")
+            return "error"
+        outcome = "promoted" if rc == 0 else "gate_failed"
+        tst_retrain.record_attempt(state, outcome, pending)
+        save_import_state(state)
+        return outcome
+    except Exception:
+        print("\n[TST] [!] Test retrain step failed; the other formats are unaffected:")
+        traceback.print_exc()
+        return "error"
+
+
 def _requested_window(args) -> str:
     if args.full or args.days in ("60", "all"):
         return "all"
@@ -244,6 +305,7 @@ def main():
     print(f"  New T20W matches:  {stats['new_t20w']}")
     print(f"  New ODW matches:   {stats['new_odw']}")
     print(f"  New HNDW matches:  {stats['new_hndw']}")
+    print(f"  New Test matches:  {stats['new_tst']}")
     print(f"  Already existed:   {stats['skipped_exists']}")
     print(f"  Skipped:           {stats['skipped']}")
     print(f"  Errors:            {stats['errors']}")
@@ -260,6 +322,7 @@ def main():
     if args.dry_run:
         print(f"\n[DRY RUN] Would retrain: {sorted(pending | {f for f, d in full_due.items() if d}) or 'nothing'}"
               f" (full: {[f for f, d in full_due.items() if d] or 'none'}).")
+        _tst_step(state, args, stats["new_tst"])
         print("[DRY RUN] No files modified, caches invalidated, models retrained, or state written.")
         print(f"\nFinished at {datetime.now():%Y-%m-%d %H:%M:%S}.\n")
         return 0
@@ -329,6 +392,16 @@ def main():
         pending.discard(fmt)
         state["pending_retrain"] = sorted(pending)
         save_import_state(state)
+
+    # 4. The Test model, on its own clock, after the other formats have released their memory.
+    gc.collect()
+    tst_outcome = _tst_step(state, args, stats["new_tst"])
+    if tst_outcome == "error":
+        failed.append("tst")
+    elif tst_outcome == "gate_failed":
+        gate_failed.append("tst")
+    elif tst_outcome == "deferred":
+        deferred.append("tst")
 
     if failed:
         print(f"\n[!] Retrain failed for {failed}; they stay pending in import_state.json.")

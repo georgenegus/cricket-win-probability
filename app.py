@@ -39,6 +39,11 @@ from src.betting.odds_recorder import OddsStore, fixture_odds_payload
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
+# Test matches (Phase 10 of markdowns/win_predictor/test_match_win_predictor_plan.md): its own lazy
+# registry keyed by MULTI_DAY_FORMATS, so nothing keyed by ACTIVE_FORMATS changes.
+from src.web.tst_routes import tst_bp, TST_MODELS  # noqa: E402
+app.register_blueprint(tst_bp)
+
 # --------------------------------------------------
 # Global Model and Data Loading
 # --------------------------------------------------

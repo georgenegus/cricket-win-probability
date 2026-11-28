@@ -27,6 +27,8 @@ data/*
 data/processed/*
 !data/processed/baseline_metrics.json
 !data/processed/sim_baseline_metrics.json
+!data/processed/tst_baseline_metrics.json
+!data/processed/tst_baseline_ids.json
 !data/processed/mc_calibration_metrics.json
 !data/processed/mc_calibration_metrics_od.json
 !data/processed/mc_calibration_metrics_hnd.json

@@ -251,11 +251,13 @@ def extract_match_squads(
     Returns:
         (team_1_dict, team_2_dict, venue_avg_score)
     """
-    from src.data_processing.format_spec import FORMAT_SPECS
+    from src.data_processing.format_spec import FORMAT_SPECS, is_multi_day
     from src.features import rating_source
 
     p_dir = Path(processed_dir)
     fmt_clean = str(format_type).lower().strip()
+    if fmt_clean in FORMAT_SPECS and is_multi_day(fmt_clean):
+        raise ValueError(f"'{fmt_clean}' is a multi-day format; the limited-overs simulator can't run it")
     if fmt_clean in ["od", "odi"]:
         fmt = "od"
     elif fmt_clean in ["hnd", "hundred", "100"]:

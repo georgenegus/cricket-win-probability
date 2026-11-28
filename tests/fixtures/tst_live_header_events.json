@@ -1,0 +1,230 @@
+{
+ "_source": "ESPN scoreboard header, 2026-11-25. expected_format is classify_espn_event's answer, which Phase 11 does not change.",
+ "events": [
+  {
+   "name": "Western Australia v Tasmania",
+   "league_name": "Sheffield Shield",
+   "team_a": "Western Australia",
+   "team_b": "Tasmania",
+   "event_type": "Test",
+   "class_card": "First-class",
+   "expected_format": null
+  },
+  {
+   "name": "South Australia v Victoria",
+   "league_name": "Sheffield Shield",
+   "team_a": "South Australia",
+   "team_b": "Victoria",
+   "event_type": "Test",
+   "class_card": "First-class",
+   "expected_format": null
+  },
+  {
+   "name": "Abu Dhabi Knight Riders v MI Emirates",
+   "league_name": "International League T20",
+   "team_a": "Abu Dhabi Knight Riders",
+   "team_b": "MI Emirates",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Sydney Thunder Women v Adelaide Strikers Women",
+   "league_name": "Women's Big Bash League",
+   "team_a": "Sydney Thunder Women",
+   "team_b": "Adelaide Strikers Women",
+   "event_type": "",
+   "class_card": "Women's T20",
+   "expected_format": "t20w"
+  },
+  {
+   "name": "Sydney Sixers Women v Melbourne Stars Women",
+   "league_name": "Women's Big Bash League",
+   "team_a": "Sydney Sixers Women",
+   "team_b": "Melbourne Stars Women",
+   "event_type": "",
+   "class_card": "Women's T20",
+   "expected_format": "t20w"
+  },
+  {
+   "name": "Sudur Paschim Province Under-19s v Lumbini Province Under-19s",
+   "league_name": "Naresh Shrestha Memorial U19 Men's National Cricket Tournament 2026/27",
+   "team_a": "Sudur Paschim Province Under-19s",
+   "team_b": "Lumbini Province Under-19s",
+   "event_type": "ODI",
+   "class_card": "Other OD",
+   "expected_format": "od"
+  },
+  {
+   "name": "India A v Sri Lanka A",
+   "league_name": "Asia Cup Rising Stars (50 Overs)",
+   "team_a": "India A",
+   "team_b": "Sri Lanka A",
+   "event_type": "ODI",
+   "class_card": "List A",
+   "expected_format": "od"
+  },
+  {
+   "name": "India Women Under-19s v England Women Under-19s",
+   "league_name": "England Women Under-19s tour of India 2026/27",
+   "team_a": "India Women Under-19s",
+   "team_b": "England Women Under-19s",
+   "event_type": "ODI",
+   "class_card": "Other OD",
+   "expected_format": "odw"
+  },
+  {
+   "name": "Uttarakhand v Mumbai",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Uttarakhand",
+   "team_b": "Mumbai",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Madhya Pradesh v Puducherry",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Madhya Pradesh",
+   "team_b": "Puducherry",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Jammu & Kashmir v Haryana",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Jammu & Kashmir",
+   "team_b": "Haryana",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Karnataka v Baroda",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Karnataka",
+   "team_b": "Baroda",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Chhattisgarh v Vidarbha",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Chhattisgarh",
+   "team_b": "Vidarbha",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Bengal v Rajasthan",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Bengal",
+   "team_b": "Rajasthan",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Delhi v Railways",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Delhi",
+   "team_b": "Railways",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Keralam v Himachal Pradesh",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Keralam",
+   "team_b": "Himachal Pradesh",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Hyderabad (India) v Odisha",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Hyderabad (India)",
+   "team_b": "Odisha",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Maharashtra v Andhra",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Maharashtra",
+   "team_b": "Andhra",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Chandigarh v Jharkhand",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Chandigarh",
+   "team_b": "Jharkhand",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Punjab v Bihar",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Punjab",
+   "team_b": "Bihar",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Gujarat v Goa",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Gujarat",
+   "team_b": "Goa",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Mizoram v Uttar Pradesh",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Mizoram",
+   "team_b": "Uttar Pradesh",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Saurashtra v Tamil Nadu",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Saurashtra",
+   "team_b": "Tamil Nadu",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "Tripura v Assam",
+   "league_name": "Syed Mushtaq Ali Trophy",
+   "team_a": "Tripura",
+   "team_b": "Assam",
+   "event_type": "T20",
+   "class_card": "Twenty20",
+   "expected_format": "t20"
+  },
+  {
+   "name": "South Africa v Bangladesh",
+   "league_name": "Bangladesh tour of South Africa 2026/27",
+   "team_a": "South Africa",
+   "team_b": "Bangladesh",
+   "event_type": "Test",
+   "class_card": "Test",
+   "expected_format": null
+  }
+ ]
+}

@@ -223,6 +223,16 @@ class ESPNCricInfoScraper(LiveScorecardFeed):
             return self.LEAGUE_SUMMARY_API.format(league_id=self.league_id, match_id=self.match_id)
         return self.SUMMARY_API.format(match_id=self.match_id)
 
+    def fetch_summary(self) -> Dict[str, Any]:
+        """The raw summary JSON for the connected match. Used by the Test tracker (tst_live.py), whose
+        four-innings parse doesn't fit get_current_state's two-innings shape."""
+        if not self.match_id:
+            raise RuntimeError("Scraper not connected to a match. Call connect() first.")
+        resp = self.session.get(self._summary_url(), timeout=self.timeout)
+        resp.raise_for_status()
+        self._last_summary = resp.json()
+        return self._last_summary
+
     def get_current_state(self) -> Dict[str, Any]:
         """Fetches and parses the current match state from Cricinfo API."""
         if not self.match_id:

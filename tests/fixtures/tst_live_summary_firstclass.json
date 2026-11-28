@@ -1,0 +1,200 @@
+{
+ "_source": "ESPN summary, event 1544877, captured 2026-11-25, trimmed to the fields the parser reads",
+ "header": {
+  "id": "1544877",
+  "name": "Western Australia v Tasmania",
+  "league": {
+   "name": "Sheffield Shield"
+  },
+  "competitions": [
+   {
+    "class": {
+     "internationalClassId": "0",
+     "generalClassId": "4",
+     "generalClassCard": "First-class",
+     "name": "First-class matches",
+     "eventType": "Test"
+    },
+    "status": {
+     "displayClock": "0'",
+     "presentLocalTime": "07:07",
+     "period": 3,
+     "session": "Day 3",
+     "battingTeamId": 560,
+     "summary": "Tasmania trail by 55 runs",
+     "type": {
+      "id": "112",
+      "description": "Stumps",
+      "detail": "Live",
+      "shortDetail": "Live",
+      "state": "in",
+      "statusPrimary": "Live"
+     },
+     "displayPeriod": "3rd"
+    },
+    "competitors": [
+     {
+      "winner": false,
+      "team": {
+       "id": "602",
+       "displayName": "Western Australia"
+      },
+      "linescores": [
+       {
+        "period": 1,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 113.2,
+        "isBatting": false,
+        "description": "",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 2,
+        "wickets": 10,
+        "runs": 439,
+        "overs": 150.5,
+        "isBatting": true,
+        "score": "439",
+        "description": "all out",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 3,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 17.0,
+        "isBatting": false,
+        "description": "",
+        "isCurrent": 1,
+        "followOn": 0
+       }
+      ]
+     },
+     {
+      "winner": false,
+      "team": {
+       "id": "560",
+       "displayName": "Tasmania"
+      },
+      "linescores": [
+       {
+        "period": 1,
+        "wickets": 10,
+        "runs": 342,
+        "overs": 113.2,
+        "isBatting": true,
+        "score": "342/10",
+        "description": "",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 2,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 150.5,
+        "isBatting": false,
+        "description": "all out",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 3,
+        "wickets": 2,
+        "runs": 42,
+        "overs": 17.0,
+        "isBatting": true,
+        "score": "42/2 (17 ov)",
+        "description": "",
+        "isCurrent": 1,
+        "followOn": 0
+       }
+      ]
+     }
+    ],
+    "commentaries": {
+     "316060": {
+      "sequence": 301606,
+      "bbbTimestamp": 0,
+      "innings": {
+       "number": 3,
+       "balls": 102,
+       "wickets": 2,
+       "runs": 42,
+       "day": 0,
+       "session": 0
+      },
+      "batsman": {
+       "athlete": {
+        "id": "834741",
+        "displayName": "Caleb Jewell"
+       }
+      },
+      "otherBatsman": {
+       "athlete": {
+        "id": "437669",
+        "displayName": "Jordan Silk"
+       }
+      },
+      "bowler": {
+       "athlete": {
+        "id": "1205981",
+        "displayName": "Corey Rocchiccioli"
+       }
+      },
+      "dismissal": {
+       "dismissal": false,
+       "batsman": {
+        "athlete": {
+         "id": "834741"
+        }
+       }
+      }
+     }
+    }
+   }
+  ]
+ },
+ "notes": [
+  {
+   "text": "23,24,25,26 November 2026 (4-day match)",
+   "type": "matchdays"
+  },
+  {
+   "text": "Tasmania , elected to bat first",
+   "type": "toss"
+  },
+  {
+   "date": "Mon, 23 Nov",
+   "dayNumber": "1",
+   "id": 220554,
+   "text": "day 1 - Tasmania 1st innings 295/6 (W Prestwidge 73*, MP Kuhnemann 5*, 95 ov)",
+   "type": "closeofplay"
+  },
+  {
+   "date": "Tue, 24 Nov",
+   "dayNumber": "2",
+   "id": 220576,
+   "text": "day 2 - Western Australia 1st innings 197/5 (AM Hardie 37*, CK Wasley 28*, 74 ov)",
+   "type": "closeofplay"
+  },
+  {
+   "date": "Wed, 25 Nov",
+   "dayNumber": "3",
+   "id": 220592,
+   "text": "day 3 - Tasmania 2nd innings 42/2 (CP Jewell 12*, JC Silk 14*, 17 ov)",
+   "type": "closeofplay"
+  }
+ ],
+ "gameInfo": {
+  "venue": {
+   "fullName": "Perth Stadium",
+   "address": {
+    "country": "Australia"
+   }
+  }
+ }
+}

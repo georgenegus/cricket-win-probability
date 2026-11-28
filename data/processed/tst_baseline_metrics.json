@@ -1,0 +1,91 @@
+{
+ "format": "tst",
+ "locked_on": "2026-11-24",
+ "model_sha256_16": "080fca20c7a6e695",
+ "tests": 897,
+ "states": 1727429,
+ "match_ids_hash": "447604af025417ce",
+ "overall": {
+  "brier": 0.45079,
+  "log_loss": 0.761978,
+  "rps": 0.152911
+ },
+ "by_innings": {
+  "1": {
+   "brier": 0.535198,
+   "log_loss": 0.899985,
+   "rps": 0.183272
+  },
+  "2": {
+   "brier": 0.473665,
+   "log_loss": 0.798073,
+   "rps": 0.159388
+  },
+  "3": {
+   "brier": 0.37837,
+   "log_loss": 0.646283,
+   "rps": 0.126672
+  },
+  "4": {
+   "brier": 0.326183,
+   "log_loss": 0.556432,
+   "rps": 0.1124
+  }
+ },
+ "first_ball_gap_from_prior": 0.0006,
+ "fold_sd": {
+  "overall": {
+   "brier": 0.043822,
+   "log_loss": 0.061032,
+   "rps": 0.008741
+  },
+  "innings_1": {
+   "brier": 0.044994,
+   "log_loss": 0.061433,
+   "rps": 0.005717
+  },
+  "innings_2": {
+   "brier": 0.037044,
+   "log_loss": 0.052771,
+   "rps": 0.008818
+  },
+  "innings_3": {
+   "brier": 0.051607,
+   "log_loss": 0.069693,
+   "rps": 0.012386
+  },
+  "innings_4": {
+   "brier": 0.059544,
+   "log_loss": 0.088855,
+   "rps": 0.017147
+  }
+ },
+ "tolerance_formula": "max allowed increase = 0.1 * sample SD of the metric across the 5 held-out folds",
+ "tolerance": {
+  "overall": {
+   "brier": 0.004382,
+   "log_loss": 0.006103,
+   "rps": 0.000874
+  },
+  "innings_1": {
+   "brier": 0.004499,
+   "log_loss": 0.006143,
+   "rps": 0.000572
+  },
+  "innings_2": {
+   "brier": 0.003704,
+   "log_loss": 0.005277,
+   "rps": 0.000882
+  },
+  "innings_3": {
+   "brier": 0.005161,
+   "log_loss": 0.006969,
+   "rps": 0.001239
+  },
+  "innings_4": {
+   "brier": 0.005954,
+   "log_loss": 0.008886,
+   "rps": 0.001715
+  }
+ }
+}

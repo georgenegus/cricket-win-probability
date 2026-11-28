@@ -101,7 +101,7 @@ HNDW_COMPETITIONS = {
 # existing-match dedup scan and the per-format stats dict generically (see
 # import_matches_from_zip_url) -- avoids a hardcoded t20/od/hnd triple that silently
 # misses the "w" formats.
-ALL_FORMAT_DIRS = ("t20", "od", "hnd", "t20w", "odw", "hndw")
+ALL_FORMAT_DIRS = ("t20", "od", "hnd", "t20w", "odw", "hndw", "tst")
 
 
 
@@ -120,9 +120,9 @@ def classify_match(yaml_bytes: bytes) -> dict:
 
     Returns dict with keys: match_type, competition, gender, format_dir, comp_dir
     Or None if unparseable, an unrecognised gender (not "male"/"female" -- e.g. rare
-    "mixed" exhibition matches), or unsupported match type (Tests, Multi-day).
+    "mixed" exhibition matches), or unsupported match type (women's Tests, Multi-day).
 
-    Female matches route to a "w"-suffixed format_dir (t20w/odw/hndw) rather than
+    Men's Tests route to format_dir "tst" (test_match_win_predictor_plan.md). Female matches route to a "w"-suffixed format_dir (t20w/odw/hndw) rather than
     being dropped -- see womens_games_ingestion_plan.md. comp_dir resolution checks
     the men's dict FIRST regardless of gender: competitions with an identical name on
     both sides of Cricsheet (e.g. "Super Smash") resolve to the same comp_dir code for
@@ -145,6 +145,19 @@ def classify_match(yaml_bytes: bytes) -> dict:
     match_type = str(info.get("match_type", "")).upper()
     competition = info.get("competition", "")
     balls_per_over = info.get("balls_per_over")
+
+    # Checked first so no competition or geometry rule below can claim a Test. Women's Tests stay
+    # out: 24 on Cricsheet is too few to train on, and they must never pool with the men's.
+    if match_type == "TEST":
+        if is_female:
+            return None
+        return {
+            "match_type": match_type,
+            "competition": competition,
+            "gender": gender,
+            "format_dir": "tst",
+            "comp_dir": "tests",
+        }
 
     # Determine base format (gender-agnostic: match-type/competition/ball-geometry rules)
     if (
@@ -804,6 +817,9 @@ def log_import(stats: dict, log_path: str = "data/betting/import_log.csv"):
         "skipped_exists": stats.get("skipped_exists", 0),
         "errors": stats.get("errors", 0),
         "full_retrain": stats.get("full_retrain", False),
+        # Last, so every earlier field keeps its position. This log already mixes row widths
+        # under its original header, and last_logged_import() reads it row by row for that reason.
+        "new_tst": stats.get("new_tst", 0),
     }
 
     df = pd.DataFrame([row])

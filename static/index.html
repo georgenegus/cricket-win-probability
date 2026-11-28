@@ -37,6 +37,7 @@
                 <button class="tab-btn active" id="tab-btn-simulator" data-tab="simulator" role="tab" aria-selected="true" aria-controls="tab-simulator" tabindex="0">Live Simulator</button>
                 <button class="tab-btn" id="tab-btn-firstinnings" data-tab="firstinnings" role="tab" aria-selected="false" aria-controls="tab-firstinnings" tabindex="-1">First Innings</button>
                 <button class="tab-btn" id="tab-btn-explorer" data-tab="explorer" role="tab" aria-selected="false" aria-controls="tab-explorer" tabindex="-1">Match Explorer</button>
+                <button class="tab-btn" id="tab-btn-tst" data-tab="tst" role="tab" aria-selected="false" aria-controls="tab-tst" tabindex="-1">Test Matches</button>
                 <button class="tab-btn" id="tab-btn-analytics" data-tab="analytics" role="tab" aria-selected="false" aria-controls="tab-analytics" tabindex="-1">Model Analytics</button>
                 <button class="tab-btn" id="tab-btn-eloexplorer" data-tab="eloexplorer" role="tab" aria-selected="false" aria-controls="tab-eloexplorer" tabindex="-1">Player &amp; Team Data</button>
                 <button class="tab-btn" id="tab-btn-betting" data-tab="betting" role="tab" aria-selected="false" aria-controls="tab-betting" tabindex="-1"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 14l3-4 3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Betting</button>
@@ -963,6 +964,125 @@
                 </div><!-- /#explorer-mc -->
             </section>
 
+            <!-- TAB: TEST MATCHES (Phase 10 of test_match_win_predictor_plan.md). A separate tab rather than a Match
+                 Explorer mode: a Test has three outcomes (a draw is one), four innings and no overs limit, so the
+                 limited-overs chase timeline and its panels don't carry over. Logic: js/tst.js. Endpoints: /api/tst/*. -->
+            <section class="tab-content" id="tab-tst" role="tabpanel" aria-labelledby="tab-btn-tst" tabindex="0">
+                <div class="glass-card" id="tst-live-card">
+                    <div class="card-header">
+                        <h2>Live Test Matches</h2>
+                        <p>Men's international Tests on ESPN. Shown for information only: nothing here is priced against a market or bet.</p>
+                    </div>
+                    <div class="tst-live-row">
+                        <div class="select-wrapper">
+                            <label for="tst-live-select">Match</label>
+                            <select id="tst-live-select" disabled><option value="">Checking ESPN…</option></select>
+                        </div>
+                        <button type="button" class="mc-subtab" id="tst-live-refresh">Refresh</button>
+                    </div>
+                    <div id="tst-live-body" aria-live="polite"></div>
+                </div>
+
+                <div class="explorer-header glass-card">
+                    <div class="explorer-filters">
+                        <div class="select-wrapper">
+                            <label for="tst-filter-year">Year</label>
+                            <select id="tst-filter-year"><option value="">All</option></select>
+                        </div>
+                        <div class="select-wrapper">
+                            <label for="tst-filter-team">Team</label>
+                            <select id="tst-filter-team"><option value="">All</option></select>
+                        </div>
+                    </div>
+                    <div class="explorer-picker-row">
+                        <div class="select-wrapper">
+                            <label for="tst-match-select">Select a Test: <span id="tst-match-count" class="match-count"></span></label>
+                            <select id="tst-match-select"><option value="">-- Select a Test match --</option></select>
+                        </div>
+                    </div>
+                    <div class="match-summary-card" id="tst-summary" style="display: none;">
+                        <div class="team-vs">
+                            <span id="tst-team-1" class="tst-name tst-name--1">Team 1</span>
+                            <span class="vs">vs</span>
+                            <span id="tst-team-2" class="tst-name tst-name--2">Team 2</span>
+                        </div>
+                        <div class="match-details">
+                            <span>Venue: <strong id="tst-venue">--</strong></span>
+                            <span>Dates: <strong id="tst-dates">--</strong></span>
+                            <span>Toss: <strong id="tst-toss">--</strong></span>
+                            <span>Result: <strong id="tst-result">--</strong></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="tst-empty" class="glass-card tst-empty">Select a Test above to replay its win, draw and loss probabilities ball by ball.</div>
+                <div id="tst-error" class="glass-card tst-empty" style="display:none;" role="alert"></div>
+
+                <div class="glass-card timeline-card" id="tst-chart-card" style="display: none;">
+                    <div class="timeline-header">
+                        <h3>Result Probability, Ball by Ball</h3>
+                        <div class="annotation-legend" id="tst-legend" aria-label="Chart legend"></div>
+                    </div>
+                    <div class="chart-wrapper tst-chart-wrapper">
+                        <canvas id="tst-chart" role="img" aria-label="Stacked area chart of the three result probabilities across the Test, with innings starts and wickets marked."></canvas>
+                    </div>
+                    <p class="tst-caption" id="tst-caption"></p>
+                    <button type="button" class="mc-subtab" id="tst-table-toggle" aria-expanded="false" aria-controls="tst-table-wrap">Show as table</button>
+                    <div id="tst-table-wrap" class="tst-table-wrap" style="display:none;"></div>
+                </div>
+
+                <div class="glass-card" id="tst-scorecard-card" style="display: none;">
+                    <div class="card-header">
+                        <h2>Innings Summary</h2>
+                        <p id="tst-scorecard-note">Probabilities come from the model fold that never saw this Test while training.</p>
+                    </div>
+                    <div id="tst-scorecard" class="tst-scorecard"></div>
+                </div>
+
+                <div class="glass-card" id="tst-manual-card">
+                    <div class="card-header">
+                        <h2>Manual Test Predictor</h2>
+                        <p>Enter a Test position and get the three-way result probabilities from the current model. Team Elo is as of today.</p>
+                    </div>
+                    <form id="tst-form" class="predict-form" autocomplete="off" novalidate>
+                        <div class="form-row-2">
+                            <div class="form-group"><label for="tst-f-team1">Team batting first</label><select id="tst-f-team1"></select></div>
+                            <div class="form-group"><label for="tst-f-team2">Other team</label><select id="tst-f-team2"></select></div>
+                        </div>
+                        <div class="form-row-2">
+                            <div class="form-group"><label for="tst-f-host">Home side</label>
+                                <select id="tst-f-host"><option value="neutral">Neutral venue</option><option value="team_1">Team batting first</option><option value="team_2">Other team</option></select></div>
+                            <div class="form-group"><label for="tst-f-days">Scheduled days</label>
+                                <select id="tst-f-days"><option value="5">5 days</option><option value="4">4 days</option></select></div>
+                        </div>
+                        <div class="form-row-2">
+                            <div class="form-group"><label for="tst-f-innings">Innings in progress</label>
+                                <select id="tst-f-innings"><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option></select></div>
+                            <div class="form-group" id="tst-f-followon-wrap" style="display:none;"><label for="tst-f-followon">Follow-on enforced?</label>
+                                <select id="tst-f-followon"><option value="0">No</option><option value="1">Yes</option></select></div>
+                        </div>
+                        <div id="tst-f-previous"></div>
+                        <div class="tst-row-3">
+                            <div class="form-group"><label for="tst-f-runs">Runs this innings</label><input type="number" id="tst-f-runs" value="0" min="0" max="1500" step="1"></div>
+                            <div class="form-group"><label for="tst-f-wickets">Wickets down</label><input type="number" id="tst-f-wickets" value="0" min="0" max="9" step="1"></div>
+                            <div class="form-group"><label for="tst-f-overs">Overs bowled (e.g. 45.3)</label><input type="text" id="tst-f-overs" value="0" inputmode="decimal"></div>
+                        </div>
+                        <details class="tst-details">
+                            <summary>Players at the crease (optional)</summary>
+                            <p class="tst-hint">Career batting or bowling averages. Left blank, the typical Test starter is assumed, so the players' strength has no say.</p>
+                            <div class="tst-row-3">
+                                <div class="form-group"><label for="tst-f-batter">Batter's average</label><input type="number" id="tst-f-batter" step="0.1" min="1" max="200"></div>
+                                <div class="form-group"><label for="tst-f-nonstriker">Non-striker's average</label><input type="number" id="tst-f-nonstriker" step="0.1" min="1" max="200"></div>
+                                <div class="form-group"><label for="tst-f-bowler">Bowler's average</label><input type="number" id="tst-f-bowler" step="0.1" min="5" max="200"></div>
+                            </div>
+                        </details>
+                        <button type="submit" class="glow-btn u-mt-10" id="tst-f-submit">Estimate Result Probabilities</button>
+                    </form>
+                    <div id="tst-f-error" class="tst-form-error" style="display:none;" role="alert"></div>
+                    <div id="tst-f-result" class="tst-result" style="display:none;" aria-live="polite"></div>
+                </div>
+            </section>
+
             <!-- TAB 5: MODEL ANALYTICS -->
             <section class="tab-content" id="tab-analytics" role="tabpanel" aria-labelledby="tab-btn-analytics" tabindex="0">
                 <div class="glass-card card-compact">
@@ -1477,5 +1597,6 @@
 
     <!-- Client Logic JS -->
     <script type="module" src="js/app.js"></script>
+    <script type="module" src="js/tst.js"></script>
 </body>
 </html>

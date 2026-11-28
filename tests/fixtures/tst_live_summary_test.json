@@ -1,0 +1,201 @@
+{
+ "_source": "ESPN summary, event 1525663, captured 2026-11-25, trimmed to the fields the parser reads",
+ "header": {
+  "id": "1525663",
+  "name": "South Africa v Bangladesh",
+  "league": {
+   "name": "Bangladesh tour of South Africa 2026/27"
+  },
+  "competitions": [
+   {
+    "class": {
+     "internationalClassId": "1",
+     "generalClassId": "4",
+     "generalClassCard": "Test",
+     "name": "Test matches",
+     "eventType": "Test"
+    },
+    "status": {
+     "displayClock": "0'",
+     "presentLocalTime": "",
+     "period": 3,
+     "summary": "South Africa won by an inns &amp; 219 runs",
+     "type": {
+      "id": "1",
+      "description": "Result",
+      "detail": "Final",
+      "shortDetail": "Final",
+      "state": "post"
+     },
+     "displayPeriod": "3rd"
+    },
+    "competitors": [
+     {
+      "winner": "true",
+      "team": {
+       "id": "3",
+       "displayName": "South Africa"
+      },
+      "linescores": [
+       {
+        "period": 1,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 33.3,
+        "isBatting": false,
+        "description": "all out",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 2,
+        "wickets": 7,
+        "runs": 494,
+        "overs": 115.0,
+        "isBatting": true,
+        "score": "494/7d",
+        "description": "declared",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 3,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 49.4,
+        "isBatting": false,
+        "description": "all out",
+        "isCurrent": 1,
+        "followOn": 0
+       }
+      ]
+     },
+     {
+      "winner": "false",
+      "team": {
+       "id": "25",
+       "displayName": "Bangladesh"
+      },
+      "linescores": [
+       {
+        "period": 1,
+        "wickets": 10,
+        "runs": 91,
+        "overs": 33.3,
+        "isBatting": true,
+        "score": "91",
+        "description": "all out",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 2,
+        "wickets": 0,
+        "runs": 0,
+        "overs": 115.0,
+        "isBatting": false,
+        "description": "declared",
+        "isCurrent": 0,
+        "followOn": 0
+       },
+       {
+        "period": 3,
+        "wickets": 10,
+        "runs": 184,
+        "overs": 49.4,
+        "isBatting": true,
+        "score": "184 (49.4 ov)",
+        "description": "all out",
+        "isCurrent": 1,
+        "followOn": 0
+       }
+      ]
+     }
+    ],
+    "commentaries": {
+     "349040": {
+      "sequence": 304904,
+      "bbbTimestamp": 1795609465000,
+      "innings": {
+       "number": 3,
+       "balls": 298,
+       "wickets": 10,
+       "runs": 184,
+       "day": 3,
+       "session": 2
+      },
+      "batsman": {
+       "athlete": {
+        "id": "927619",
+        "displayName": "Khaled Ahmed"
+       }
+      },
+      "otherBatsman": {
+       "athlete": {
+        "id": "932355",
+        "displayName": "Ebadot Hossain"
+       }
+      },
+      "bowler": {
+       "athlete": {
+        "id": "696401",
+        "displayName": "Marco Jansen"
+       }
+      },
+      "dismissal": {
+       "dismissal": true,
+       "batsman": {
+        "athlete": {
+         "id": "927619"
+        }
+       }
+      }
+     }
+    }
+   }
+  ]
+ },
+ "notes": [
+  {
+   "text": "23,24,25 November 2026 (5-day match)",
+   "type": "matchdays"
+  },
+  {
+   "text": "10.00 start, Lunch 12.15-12.55, Tea 15.10-15.30, Close 17.30",
+   "type": "hoursofplay"
+  },
+  {
+   "text": "South Africa , elected to field first",
+   "type": "toss"
+  },
+  {
+   "date": "Mon, 23 Nov",
+   "dayNumber": "1",
+   "id": 220560,
+   "text": "day 1 - South Africa 1st innings 88/1 (MJ Ackerman 46*, Zubayr Hamza 9*, 17 ov)",
+   "type": "closeofplay"
+  },
+  {
+   "date": "Tue, 24 Nov",
+   "dayNumber": "2",
+   "id": 220588,
+   "text": "day 2 - South Africa 1st innings 494/7 (M Jansen 67*, SR Harmer 0*, 115 ov)",
+   "type": "closeofplay"
+  },
+  {
+   "date": "Wed, 25 Nov",
+   "dayNumber": "3",
+   "id": 220597,
+   "text": "day 3 - Bangladesh 2nd innings 184 (49.4 ov) - end of match",
+   "type": "closeofplay"
+  }
+ ],
+ "gameInfo": {
+  "venue": {
+   "fullName": "SuperSport Park, Centurion",
+   "address": {
+    "country": "South Africa"
+   }
+  }
+ }
+}

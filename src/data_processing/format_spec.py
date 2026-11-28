@@ -99,6 +99,28 @@ FORMAT_SPECS = {
         "default_venue_score": 126.61,
         "innings_total_sd": 23.06,   # n=155
     },
+    "tst": {
+        # Men's Test cricket: multi-day, up to 4 innings, three outcomes. The limited-overs
+        # fields are None on purpose, so a limited-overs path handed "tst" by mistake raises
+        # instead of running a 120-ball innings. Kept out of ACTIVE_FORMATS (MULTI_DAY_FORMATS
+        # below). Measured in test_match_win_predictor_plan.md Phase 0 (899 Tests, 2001-2026).
+        "format_type": "tst",
+        "gender": "male",
+        "match_kind": "multi_day",
+        "balls_per_over": 6,
+        "max_innings": 4,
+        "scheduled_days": 5,           # four 4-day Tests are overridden per match in Phase 2
+        "overs_per_day": 90,           # ICC clause 12.7.1.1
+        "innings_change_overs": 2,     # ICC clause 12.7.5; waived at lunch, tea or a stoppage
+        "follow_on_lead": 200,         # 150 when the whole first day is lost
+        "new_ball_overs": 80,
+        "total_overs": None,
+        "total_balls": None,
+        "pp_end_ball": None,
+        "death_start_ball": None,
+        "default_venue_score": 342.96, # mean first-innings total, n=899
+        "innings_total_sd": 141.82,    # completed first innings, n=895
+    },
 }
 
 # Formats with a trained model registry entry in app.py (win-prob / first-innings /
@@ -109,6 +131,12 @@ FORMAT_SPECS = {
 # Centralised so future formats are a one-line addition instead of hunting down every
 # call site that iterates "all served formats" (app.py, regression_test.py, invalidate_caches).
 ACTIVE_FORMATS = ("t20", "od", "hnd", "t20w", "odw", "hndw")
+
+# Multi-day formats have a FORMAT_SPECS entry but a different model stack (three outcomes, up to
+# four innings, no ball budget), so they are served separately and must never join
+# ACTIVE_FORMATS, which app.py, the regression gate and the betting code all loop over.
+MULTI_DAY_FORMATS = ("tst",)
+assert not set(MULTI_DAY_FORMATS) & set(ACTIVE_FORMATS), "multi-day formats are served separately"
 
 # POOL_SOURCE: target format -> larger same-gender format whose second-innings states are
 # pooled in as extra (train-time-only, never held out, never scored) win-prob training
@@ -277,6 +305,11 @@ def spec(format_type: str) -> dict:
     return FORMAT_SPECS[fmt]
 
 
+def is_multi_day(format_type: str) -> bool:
+    """True for a multi-day format (Tests). The six limited-overs specs carry no match_kind."""
+    return spec(format_type).get("match_kind", "limited_overs") == "multi_day"
+
+
 # Keyword lists for inferring a match format from free text (event / competition /
 # market / league names). Order matters: Hundred is checked first (its venues also
 # host T20s), then ODI, then T20, defaulting to T20 when nothing matches.
@@ -333,6 +366,21 @@ _WOMEN_KEYWORDS = ["women", "wbbl", "wpl"]
 def _is_women_event(class_card: str, fallback_text: str) -> bool:
     text = f"{class_card or ''} {fallback_text or ''}".lower()
     return any(kw in text for kw in _WOMEN_KEYWORDS)
+
+
+def is_espn_men_test(event_type: str, class_card: str, fallback_text: str = "") -> bool:
+    """True only for a men's international Test (test_match_win_predictor_plan.md, Phase 11).
+
+    Used by the /api/tst live endpoints and nothing else: classify_espn_event keeps returning None
+    for Tests, which every limited-overs live consumer relies on. ESPN labels domestic four-day
+    cricket (Sheffield Shield and the like) eventType "Test" too, with class card "First-class", so
+    the class card must be exactly "Test". Checked against real payloads on 2026-11-25. Women's and
+    age-group Tests are excluded: the model has only men's international data.
+    """
+    if (class_card or "").strip().lower() != "test" or _is_women_event(class_card, fallback_text):
+        return False
+    text = (fallback_text or "").lower()
+    return (event_type or "").strip().lower() == "test" and not any(k in text for k in ("under-19", "under 19", "u19", "youth"))
 
 
 def classify_espn_event(event_type: str, class_card: str, fallback_text: str = ""):

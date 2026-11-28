@@ -101,7 +101,7 @@ class PreMatchPredictor:
         (t20/od/hnd/t20w). Any other recognised FORMAT_SPECS code (future odw/hndw)
         passes through unchanged instead of silently defaulting to "t20" -- same fix
         as match_simulator.extract_match_squads (womens_games_ingestion_plan.md Phase 5)."""
-        from src.data_processing.format_spec import FORMAT_SPECS
+        from src.data_processing.format_spec import FORMAT_SPECS, is_multi_day
         fmt_clean = str(format_type).lower().strip()
         if fmt_clean in ["hnd", "hundred", "100"]:
             return "hnd"
@@ -110,6 +110,10 @@ class PreMatchPredictor:
         if fmt_clean in ["t20w", "women's t20", "womens t20"]:
             return "t20w"
         if fmt_clean in FORMAT_SPECS:
+            # This class's lookups fall back to men's T20 for a code they don't hold, which
+            # would silently price a Test with T20 ratings.
+            if is_multi_day(fmt_clean):
+                raise ValueError(f"'{fmt_clean}' is a multi-day format, not served by PreMatchPredictor")
             return fmt_clean
         return "t20"
 
