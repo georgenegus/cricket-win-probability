@@ -73,6 +73,15 @@ retrain_full("hnd")   # trains first-innings regressor + win-prob classifier (+ 
 6. **Modifying one format's branch without checking siblings**: always verify changes to shared code (any file under `src/features/` or `src/models/`) don't shift other formats' baselines. Run `tests/regression_test.py` — it iterates every `ACTIVE_FORMATS` entry.
 7. **Hardcoding format-specific logic**: use `self.format_type` checks (or `spec(format_type)`) instead of hardcoded values.
 
+## Keep the GitHub README Current
+
+`README.md` is the public record of results. Update it in the same session as any of these, not later:
+- **A model change ships** (a refit is promoted, a baseline is re-locked, a new format or feature goes live): update the affected Results, Test or Monte Carlo tables from the new locked baselines, and add a "What didn't work" entry for anything tried and reverted.
+- **Paper trading moves on**: refresh the Period 2 table (pre-match book from `data/betting/bet_log.csv` and `match_time_decisions.csv`; in-play book from `py scripts/inplay_report.py`), and write up each review milestone (in-play ~50 matches, ~400 bets) or a new betting period with its rules and outcome. Pull from the VM first, as it is the only writer of `data/betting/`.
+- **The betting methodology changes** (eligibility, edge window, staking, timing, a new book): rewrite the "how the bettors work now" bullets.
+
+Rules: state the as-of date on any live-results figure; report losses and non-significant results as plainly as wins; only link docs that are tracked in git (most of `markdowns/` is excluded by `.gitignore`); never include VM names, credentials or personal details. Commit the README on its own commit.
+
 ## Documentation Locations
 
 | Document | Path | Purpose |
