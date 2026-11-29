@@ -1,10 +1,11 @@
 # TheInsideEdge: Cricket Win Probability and Match Simulation
 
 Ball-by-ball win probability, first-innings score projection and Monte Carlo match simulation
-for six formats: men's and women's T20, one-day and The Hundred. The models are trained on about
-19,000 matches and 6.9 million deliveries from [Cricsheet](https://cricsheet.org). They are served
-through a Flask web app that also prices live fixtures and logs paper bets against Betfair
-Exchange prices.
+for six limited-overs formats (men's and women's T20, one-day and The Hundred), plus a three-way
+(win / draw / loss) ball-by-ball model for men's Test matches. The models are trained on about
+19,000 limited-overs matches and 6.9 million deliveries, plus 897 Tests and 1.7 million
+deliveries, all from [Cricsheet](https://cricsheet.org). They are served through a Flask web app
+that also prices live fixtures and paper-trades against Betfair Exchange prices.
 
 ![Match Explorer: ball-by-ball chase win probability for England v India, 4 July 2026](docs/img/app_explorer.png)
 
@@ -43,6 +44,39 @@ match. Folds are grouped by match, and every rating feature uses only matches pl
 The predicted probabilities are well calibrated wherever there is enough data. The Hundred
 panels are noisy because each covers only about 15,000 chase states.
 
+### Test matches
+
+Tests needed their own model: there are three outcomes, up to four innings in a variable order,
+and the limiting resource is time rather than balls. The model predicts batting side wins / draw /
+bowling side wins on every ball of all four innings, starting from a pre-match probability (team
+Elo plus the recent draw rate). Every figure is out of fold, with nested calibration, on 897 men's
+Tests from 2001 to 2026 (1,727,429 balls).
+
+| Innings | Log-loss | Brier (3-way) | RPS | Log-loss of pre-match prior held constant |
+|---|---:|---:|---:|---:|
+| 1 | 0.900 | 0.535 | 0.183 | 0.929 |
+| 2 | 0.798 | 0.474 | 0.159 | 0.926 |
+| 3 | 0.646 | 0.378 | 0.127 | 0.918 |
+| 4 | 0.556 | 0.326 | 0.112 | 0.938 |
+| **All balls** | **0.762** | **0.451** | **0.153** | |
+
+- **The in-play model gains on the prior in every innings,** from 4% in the first innings to 50%
+  in the fourth (match-paired t from +4.0 to +21.7).
+- **Time is estimated, not known.** Cricsheet records no days or sessions, so time remaining is
+  inferred from overs bowled. Half of all draws in the corpus finished under 400 overs because of
+  lost time, which this estimate cannot see. The app now logs ESPN's real day and session for live
+  Tests so a later model can use them.
+- **The draw is the weak class.** Draw rates have fallen from 26% (2005–09) to 8% (2025–26). The
+  model is over-confident around a 65% draw chance and under-confident in near-certain draws.
+- **Against Betfair** (2021–26), the pre-match model is level with the closing line on 197 Tests
+  (log-loss 0.869 against 0.860, t +0.35). In play the market pulls ahead from the second innings,
+  most clearly in the third. There is no evidence of a betting edge, and no Test bets are placed.
+- The 2019+ holdout informed several design decisions, so the only untouched test is Tests played
+  after the model was frozen on 24 November 2026.
+
+The app has a Test Matches tab with ball-by-ball replay, a manual predictor and read-only live
+tracking.
+
 ---
 
 ## How it works
@@ -73,6 +107,11 @@ Flask app: live ESPNcricinfo scores, pre-match pricing, Betfair odds scanner, pa
 Women's cricket is modelled as separate formats, not as a gender flag. Men's and women's matches
 never share a rating pool, a par score or a training set.
 
+Tests follow the same shape with their own modules: a Test team Elo with draws and innings
+margins, venue and player ratings, and a single three-class XGBoost model with per-class
+calibration. They are kept apart from the six limited-overs formats, so Test work cannot change
+those formats' models, caches or baselines.
+
 ### Guarding against leakage
 
 Leakage is the easiest way for a sports model to look better than it is, so the pipeline is built
@@ -83,8 +122,14 @@ around preventing it:
   between training and test.
 - Validation uses only the fold model that did not train on that match. A separate model trained
   on all data is used only for unseen matches.
-- Two regression gates (`tests/regression_test.py` and `tests/sim_baseline_metrics.py`) check
-  every format against locked baselines after each change.
+- Three regression gates check every model against locked baselines after each change:
+  `tests/regression_test.py` (win probability and first innings), `tests/sim_baseline_metrics.py`
+  (the simulator) and `tests/tst_regression_test.py` (Tests). Scheduled retrains are promoted only
+  if they pass.
+- A calibration leak was found while building the Test model. The usual recipe fits each fold's
+  calibrator on predictions from models that trained on that fold, so a match's own result can
+  reach its "held-out" prediction. Tests use nested calibration instead. For the six
+  limited-overs formats the leak was measured and does not flatter the locked scores.
 
 ---
 
@@ -119,11 +164,15 @@ significant.
 
 ---
 
-## Paper trading: what happened
+## Betting: from paper losses to a market-first approach
 
-From 20 July to 28 August 2026 the pre-match scanner logged paper bets wherever its win
-probability beat the Betfair Exchange price with the margin removed, staked at quarter-Kelly. No
-real money was used.
+No real money has been used at any point. Every bet below is a paper bet against real Betfair
+Exchange prices.
+
+### Period 1: the model against the market (July–November 2026)
+
+The first pre-match scanner logged bets wherever its win probability beat the Betfair price with
+the margin removed, staked at quarter-Kelly. Its first 122 settled bets, to 28 August:
 
 | | |
 |---|---|
@@ -134,21 +183,79 @@ real money was used.
 | Expected wins, market's probabilities | 52.5 |
 | Brier score on these bets, model vs market | 0.276 vs 0.206 |
 
+The period closed on 15 November at 125 settled bets and −28.1%.
+
 **The market was right and the model was not.** The loss is about three standard errors below
-zero, so it is not bad luck. On the same 122 selections the market's probabilities were far better
-calibrated than the model's. The model gave its selections a 62% chance on average; the market gave
-them 43%, and they won 37% of the time. Bets with larger apparent edges did not win more often.
+zero, so it is not bad luck. The model gave its selections a 62% chance on average; the market
+gave them 43%, and they won 37% of the time. Bets with larger apparent edges did not win more
+often.
 
 The lesson is adverse selection. Filtering for disagreement with a liquid market selects the
 matches where the model is most wrong. Many of the largest "edges" were associate-nation fixtures
 (Hong Kong v Thailand, Jersey v UAE, Portugal v Israel), where ratings rest on few, isolated
-matches. Others look like data problems: one selection was priced at exactly 50%, which suggests a
-missing team rating. In-play, the ball-by-ball model's skill is real, but it has only been
-measured against outcomes, not against market prices, because historical in-play odds are costly
-to source. The honest next step is market-relative: use the exchange price as a prior and test
-whether the model adds anything to it, before trusting any edge.
+matches. The period also had two bookkeeping flaws: stakes were sized from a fixed £1,000 rather
+than the live bankroll, and returns ignored Betfair's 5% commission.
 
-The models have changed since these bets were placed, but nothing has yet been shown to fix this.
+### What five seasons of exchange prices showed
+
+The next step was to measure the model against the market directly. The Betfair historical
+archive (July 2021 to November 2026, 232,234 market files) was indexed and linked to Cricsheet,
+covering about 98% of eligible matches. Each match got a model prediction made only from earlier
+matches, so the question could be tested on thousands of matches instead of waiting for paper
+results.
+
+- **Pre-match, the model adds nothing to the closing price.** On 7,125 linked matches the model's
+  Brier score is 0.232 against the market's 0.208, and it is worse in every format. Blending the
+  two does not beat the market alone on matches from 2025 (gain +0.0001, 95% interval −0.0001 to
+  +0.0003).
+- **The team-news rule breaks even at best.** Replayed on 1,268 eligible fixtures, the live
+  pre-match rule returns +0.3% at flat stakes (−6.0% to +6.8%), and −3.0% on 2025–26 alone.
+- **In play, the model does add something.** In men's T20 chases, a blend of the live exchange
+  price and the ball-by-ball model beat the market. On 2025–26 matches, with the blend fitted on
+  earlier seasons, a rule of at most three bets a match returned +16% (+8% to +24%) over 1,057
+  bets after commission and a two-tick spread. The live blend's weight on the model is small
+  (0.22, against 0.95 on the market), so the model adjusts the market price rather than
+  replacing it.
+  For women's T20 the fitted model weight was zero.
+
+### Period 2: how the bettors work now
+
+Two paper books now run continuously on a small cloud VM. It records Betfair and model prices
+every minute and settles bets automatically.
+
+**Pre-match, at team news** (from 17 November 2026):
+
+- Only high-information fixtures: T20Is and ODIs between two Test nations, and the main franchise
+  leagues (IPL, BBL, PSL, SA20, CPL, MLC, The Hundred and their women's equivalents).
+- One decision per fixture, made the moment both XIs are announced, usually at the toss. The
+  model is priced with those XIs. No confirmed XI, or three or more unrated players, means no bet.
+- An edge window of 3–10%. Larger claimed edges are treated as model error, the lesson of
+  Period 1.
+- Quarter-Kelly of the book's current settled bankroll, with winnings net of 5% commission.
+- Separate men's and women's books, each starting at £1,000, so each set of models has its own
+  record.
+- Every decision is logged, bet or not, with the model's probability with and without the XIs and
+  the fair market price. The model can then be judged on every eligible fixture, not only on the
+  ones it bet.
+
+**In play, the market-plus-model blend** (from 19 November 2026): men's T20 chases only. Live ESPN
+ball-by-ball data goes through the same feature path as training. A bet is placed when expected
+value at the best back price is at least 5% after commission, at quarter-Kelly with a £100 cap and
+at most three bets a match, ten minutes apart. Guards skip a ball when the market has moved since
+ESPN's last delivery, when the market is suspended, or when rain has revised the target.
+
+**So far there are too few results to judge either book.**
+
+| Book (to 29 November 2026) | Fixtures | Bets | Return |
+|---|---:|---:|---:|
+| Pre-match, team news | 17 eligible fixtures decided | 2 | +£3.04 |
+| In-play blend | 18 finished chases | 14 | −1.1% on £387 staked |
+
+On those 18 chases the blend's Brier score is 0.1397 against the market's 0.1418. The 95%
+interval for the difference (−0.0070 to +0.0029) includes zero. ESPN's ball feed runs a median 21
+seconds behind the exchange. The in-play book is reviewed at about 50 matches (does the blend beat
+the market live?) and again at about 400 bets (is the return positive at real prices?). Real
+stakes would need both, and a separate decision.
 
 ---
 
@@ -171,8 +278,14 @@ The models have changed since these bets were placed, but nothing has yet been s
   ([write-up](markdowns/win_predictor/competition_tier_calibration_analysis.md))
 - **Two feature caches were silently stale for a long time.** A cache with no manifest entry was trusted
   without a check. Found and fixed, and the baselines were re-locked.
-- **A hybrid model using market odds as a feature was shelved,** because historical odds data
-  cost more than the project could justify.
+- **The pre-match model never beat the market.** Five seasons of exchange prices showed that the
+  closing line is better than the model in every format, and that the team-news strategy breaks
+  even at best. The useful signal is in play, and only as a small adjustment to the market price.
+- **Seeding Test debutants from their one-day ratings did not help.** It was tested on all 897
+  Tests and dropped (match-paired t −0.95).
+- **Two Test model designs could not be told apart.** A single three-class model beat two binary
+  heads on random folds (t +2.17) but trailed slightly on later Tests (t −1.03). The three-class
+  model was kept under a rule set before the run, and the other is saved as a fallback.
 
 More write-ups are indexed in [docs/README.md](docs/README.md).
 
@@ -196,6 +309,7 @@ py -m pip install -r requirements.txt
 py scripts/import_and_retrain.py --full   # download all matches and train
 py app.py                                  # http://127.0.0.1:5000
 py tests/regression_test.py                # check against the locked baselines
+py tests/tst_regression_test.py            # Test model gate (about 2.5 GB free memory)
 ```
 
 ## Repository layout
@@ -206,10 +320,12 @@ py tests/regression_test.py                # check against the locked baselines
 | `src/features/` | Team, player, phase and venue rating engines |
 | `src/models/` | Win-probability, first-innings and delivery-outcome models |
 | `src/simulation/` | Monte Carlo match and innings simulator |
-| `src/betting/` | Pre-match predictor, live scorecards, Betfair client, value scanner, bet ledger |
-| `app.py`, `static/` | Flask API and single-page web UI |
+| `src/betting/` | Pre-match predictor, live scorecards, Betfair client, team-news scanner, odds recorder, in-play blend bettor, betting periods and ledger |
+| `src/analysis/` | Historical odds alignment, batter win-probability added, research helpers |
+| `src/*/tst_*.py` | Test match loader, rating engines, state builder and models |
+| `app.py`, `src/web/`, `static/` | Flask API and single-page web UI |
 | `tests/` | Regression gates, validation and experiment scripts |
-| `scripts/` | Scheduled import and retrain, measurement and fitting scripts |
+| `scripts/` | Scheduled import and gated retrain, cloud deployment, research and fitting scripts |
 | `docs/`, `markdowns/` | System guide, setup guide and selected build plans |
 
 Built with Python 3.14, pandas, XGBoost, scikit-learn, Flask and Chart.js. Match data from
