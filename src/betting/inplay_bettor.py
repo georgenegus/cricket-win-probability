@@ -245,7 +245,7 @@ class InPlayBettor:
                 continue
             td, src = build_live_team(team, players, FORMAT)
             if td and src == "live_xi":
-                m.squads[team] = xi_squad_elo(td, FORMAT)
+                m.squads[team] = xi_squad_elo(td, FORMAT, team_elo=self.model.team_elo.get(team, 1500.0))
 
     # ------------------------------------------------------------------ polling
     def poll_once(self) -> dict:

@@ -154,7 +154,7 @@ class MatchTimeScanner:
             return g
         return None
 
-    def _team_news(self, fmt, team_a, team_b, game):
+    def _team_news(self, fmt, team_a, team_b, game, predictor):
         """Returns (squads, venue, reason, announced, xis).
         squads: {team: (bat_sq, bowl_sq, unrated)} when both XIs are confirmed (11+ named
             players each in ESPN's rosters), else None.
@@ -192,7 +192,7 @@ class MatchTimeScanner:
             team_dict, src = build_live_team(t, lineups[t], fmt)
             if not team_dict or src != "live_xi":
                 return None, venue, f"could not resolve {t}'s XI", announced, None
-            bat, bowl = xi_squad_elo(team_dict, fmt)
+            bat, bowl = xi_squad_elo(team_dict, fmt, team_elo=predictor.get_team_elo(t, format_type=fmt))
             squads[t] = (bat, bowl, int(team_dict["quality"]["unrated_count"]))
         return squads, venue, None, announced, {t: lineups[t][:11] for t in (team_a, team_b)}
 
@@ -230,7 +230,7 @@ class MatchTimeScanner:
             if not team_dict:
                 return last
             preds[t] = pred
-            elos[t] = xi_squad_elo(team_dict, fmt)
+            elos[t] = xi_squad_elo(team_dict, fmt, team_elo=predictor.get_team_elo(t, format_type=fmt))
         prob = float(predictor.predict(
             team_a, team_b, venue=venue, format_type=fmt,
             team_a_batting_squad_elo=elos[team_a][0], team_a_bowling_squad_elo=elos[team_a][1],
@@ -358,7 +358,7 @@ class MatchTimeScanner:
         squads, espn_venue, why, announced, xis = (None, None, "ESPN fixture not listed yet", {}, None)
         if game:
             row["espn_event_id"] = game["event_id"]
-            squads, espn_venue, why, announced, xis = self._team_news(fmt, team_a, team_b, game)
+            squads, espn_venue, why, announced, xis = self._team_news(fmt, team_a, team_b, game, predictor)
         if squads is None:
             if final:
                 return done("no_xi", why)

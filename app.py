@@ -1375,16 +1375,13 @@ def _resolve_live_teams(event_id, format_type, league_id=None, source=rating_sou
     second_overall_elo = bowl_overall_elo if bat_first == "a" else bat_overall_elo
 
     # Weighted batting/bowling squad Elo + effective Elo for the live Lineups & Elo view
-    # (effective_game_elo_plan.md Phase 3). "attack" here is already a pre-selected top-5
-    # (match_simulator's own selection, independent of Phase 2's top-6) rather than the full
-    # 11-name squad the training pipeline ranks from — _weighted_mean_by_bowling_rank
-    # gracefully renormalizes over however many names are actually available (same short-
-    # squad handling verified in Phase 2's unit tests), so this is a close, honest
-    # approximation from the best data this endpoint has, not the exact trained value
-    # (that exactness is only possible for historical match_ids — see _match_squad_elo).
+    # (effective_game_elo_plan.md Phase 3). A published XI on the Elo source is rated from all
+    # eleven the way training does it; a historical squad or another source uses the ratings on
+    # its lineup and attack cards (see xi_squad_elo). The exact trained value exists only for
+    # historical match_ids -- see _match_squad_elo.
     def _live_squad_elo(team_dict, overall_elo):
-        # Same weighting the match-time scanner prices with (src/features/live_squads.py).
-        bat_sq, bowl_sq = xi_squad_elo(team_dict, format_type)
+        # Same figures the match-time scanner prices with (src/features/live_squads.py).
+        bat_sq, bowl_sq = xi_squad_elo(team_dict, format_type, team_elo=overall_elo)
         baseline = SQUAD_BASELINE_LIVE.get(format_type, {}).get(team_dict.get("name"))
         eff = compute_effective_elo(overall_elo, bat_sq, bowl_sq, baseline, format_type)
         return round(bat_sq, 1), round(bowl_sq, 1), round(eff, 1)
