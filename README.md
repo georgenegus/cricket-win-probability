@@ -218,17 +218,28 @@ results.
   replacing it.
   For women's T20 the fitted model weight was zero.
 
-### Period 2: how the bettors work now
+### Period 2: the first team-news bets (17–29 November 2026)
 
-Two paper books now run continuously on a small cloud VM. It records Betfair and model prices
-every minute and settles bets automatically.
+Period 2 introduced the rules below. It covered 17 eligible fixtures and placed 2 bets, one won
+and one lost, for +£3.04 on £36.70 staked. Of the other 15 fixtures, 8 claimed an edge above the
+10% cap, 6 had too many unrated players and 1 had no XI before the start. Two bets say nothing
+about the model either way. The period was closed when live pricing was found not to be feeding
+the model the inputs it was trained on (see [What didn't work](#what-didnt-work)).
 
-**Pre-match, at team news** (from 17 November 2026):
+### Period 3: how the bettors work now
+
+Two paper books run continuously on a small cloud VM. It records Betfair and model prices every
+minute and settles bets automatically.
+
+**Pre-match, at team news** (rules from 17 November 2026; period 3 from 29 November):
 
 - Only high-information fixtures: T20Is and ODIs between two Test nations, and the main franchise
   leagues (IPL, BBL, PSL, SA20, CPL, MLC, The Hundred and their women's equivalents).
 - One decision per fixture, made the moment both XIs are announced, usually at the toss. The
-  model is priced with those XIs. No confirmed XI, or three or more unrated players, means no bet.
+  model is priced with those XIs, rated as in its training data: all eleven players on their
+  latest rating, pulled toward the team's rating when they have played few matches.
+- No confirmed XI means no bet. So do three or more players on a side with no batting or bowling
+  rating at all.
 - An edge window of 3–10%. Larger claimed edges are treated as model error, the lesson of
   Period 1.
 - Quarter-Kelly of the book's current settled bankroll, with winnings net of 5% commission.
@@ -238,24 +249,29 @@ every minute and settles bets automatically.
   the fair market price. The model can then be judged on every eligible fixture, not only on the
   ones it bet.
 
-**In play, the market-plus-model blend** (from 19 November 2026): men's T20 chases only. Live ESPN
-ball-by-ball data goes through the same feature path as training. A bet is placed when expected
-value at the best back price is at least 5% after commission, at quarter-Kelly with a £100 cap and
-at most three bets a match, ten minutes apart. Guards skip a ball when the market has moved since
-ESPN's last delivery, when the market is suspended, or when rain has revised the target.
+**In play, the market-plus-model blend** (from 19 November 2026, one book that carries on across
+periods): men's T20 chases only. Live ESPN ball-by-ball data goes through the same feature path as
+training. A bet is placed when expected value at the best back price is at least 5% after
+commission, at quarter-Kelly with a £100 cap and at most three bets a match, ten minutes apart.
+Guards skip a ball when the market has moved since ESPN's last delivery, when the market is
+suspended, or when rain has revised the target. Its record so far spans two fixes: until 28
+November, incomplete ESPN rows were read as rain revisions and stopped betting early in several
+chases, and on 29 November its player-rating inputs were corrected.
 
 **So far there are too few results to judge either book.**
 
 | Book (to 29 November 2026) | Fixtures | Bets | Return |
 |---|---:|---:|---:|
-| Pre-match, team news | 17 eligible fixtures decided | 2 | +£3.04 |
-| In-play blend | 18 finished chases | 14 | −1.1% on £387 staked |
+| Pre-match, period 2 (closed) | 17 decided | 2 | +£3.04 (+8.3% on £36.70) |
+| Pre-match, period 3 (from 29 November) | 0 decided | 0 | none yet |
+| In-play blend | 18 finished chases | 14 (2 void) | −£4.40 (−1.4% on £309 settled) |
 
-On those 18 chases the blend's Brier score is 0.1397 against the market's 0.1418. The 95%
-interval for the difference (−0.0070 to +0.0029) includes zero. ESPN's ball feed runs a median 21
-seconds behind the exchange. The in-play book is reviewed at about 50 matches (does the blend beat
-the market live?) and again at about 400 bets (is the return positive at real prices?). Real
-stakes would need both, and a separate decision.
+On those 18 chases, all priced before the rating correction, the blend's Brier score is 0.1397
+against the market's 0.1418. The 95% interval for the difference (−0.0070 to +0.0029) includes
+zero. ESPN's ball feed ran a median 21 seconds behind the exchange on the 16 events timed so far.
+The in-play book is reviewed at about 50 matches (does the blend beat the market live?) and again
+at about 400 bets (is the return positive at real prices?). Real stakes would need both, and a
+separate decision.
 
 ---
 
@@ -281,6 +297,15 @@ stakes would need both, and a separate decision.
 - **The pre-match model never beat the market.** Five seasons of exchange prices showed that the
   closing line is better than the model in every format, and that the team-news strategy breaks
   even at best. The useful signal is in play, and only as a small adjustment to the market price.
+- **Live pricing did not feed the model what it had learned from.** Until 29 November 2026, live
+  prices picked each player's "latest" rating by sorting match IDs as text, which often returned
+  an old one, and rated announced XIs differently from the training data. Replayed on past
+  eligible matches, pre-match prices sat 1.7 to 5.3 points (average, by format) from those given
+  trained-style ratings, and 0.3 to 1.7 points after the fix, with no measurable change in
+  pre-match accuracy. On 500 past men's T20 chases the in-play model's Brier score moved from
+  0.1341 to 0.1325, a borderline gain (95% interval for the change −0.0033 to +0.0000). The
+  out-of-fold results above come from the training pipeline, not this live path. The Hundred's
+  starting player ratings use the same text ordering and are still to be fixed.
 - **Seeding Test debutants from their one-day ratings did not help.** It was tested on all 897
   Tests and dropped (match-paired t −0.95).
 - **Two Test model designs could not be told apart.** A single three-class model beat two binary
