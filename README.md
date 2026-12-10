@@ -44,6 +44,10 @@ match. Folds are grouped by match, and every rating feature uses only matches pl
 The predicted probabilities are well calibrated wherever there is enough data. The Hundred
 panels are noisy because each covers only about 15,000 chase states.
 
+The table shows the locked baselines. Scheduled refits of the men's T20 and women's one-day models
+passed their gates and went live on 5 and 7 December. They score 0.127 and 0.127 on their larger,
+current match sets, so the figures are not directly comparable with the locked ones.
+
 ### Test matches
 
 Tests needed their own model: there are three outcomes, up to four innings in a variable order,
@@ -250,7 +254,8 @@ minute and settles bets automatically.
   ones it bet.
 
 **In play, the market-plus-model blend** (from 19 November 2026, one book that carries on across
-periods): men's T20 chases only. Live ESPN ball-by-ball data goes through the same feature path as
+periods): men's T20 chases only, and since 10 December not India's Syed Mushtaq Ali Trophy
+(recorded, not bet). Live ESPN ball-by-ball data goes through the same feature path as
 training. A bet is placed when expected value at the best back price is at least 5% after
 commission, at quarter-Kelly with a £100 cap and at most three bets a match, ten minutes apart.
 Guards skip a ball when the market has moved since ESPN's last delivery, when the market is
@@ -258,19 +263,37 @@ suspended, or when rain has revised the target. Its record so far spans two fixe
 November, incomplete ESPN rows were read as rain revisions and stopped betting early in several
 chases, and on 29 November its player-rating inputs were corrected.
 
-**So far there are too few results to judge either book.**
+**Neither book has shown an edge.**
 
-| Book (to 29 November 2026) | Fixtures | Bets | Return |
+| Book (to 10 December 2026) | Fixtures | Bets | Return |
 |---|---:|---:|---:|
 | Pre-match, period 2 (closed) | 17 decided | 2 | +£3.04 (+8.3% on £36.70) |
-| Pre-match, period 3 (from 29 November) | 0 decided | 0 | none yet |
-| In-play blend | 18 finished chases | 14 (2 void) | −£4.40 (−1.4% on £309 settled) |
+| Pre-match, period 3 (from 29 November) | 9 decided | 0 | none yet |
+| In-play blend, as it actually ran | 41 scored chases | 42 (2 void) | −£304.78 (−28.7% on £1,062.69 settled) |
+| In-play blend, restated without the Mushtaq Ali | 23 scored chases | 30 (2 void) | +£27.24 (+3.3% on £814.17 settled) |
 
-On those 18 chases, all priced before the rating correction, the blend's Brier score is 0.1397
-against the market's 0.1418. The 95% interval for the difference (−0.0070 to +0.0029) includes
-zero. ESPN's ball feed ran a median 21 seconds behind the exchange on the 16 events timed so far.
-The in-play book is reviewed at about 50 matches (does the blend beat the market live?) and again
-at about 400 bets (is the return positive at real prices?). Real stakes would need both, and a
+**The restated in-play record.** In the Syed Mushtaq Ali Trophy the book lost all 12 of its bets
+(−£334.92), and over 18 matches the model's Brier score was 0.223 against the market's 0.149. On
+10 December betting on it stopped, those 12 bets were removed from the ledger, and later stakes
+were recalculated by the bettor's own rule as if they had never been placed. The choice was made
+after seeing the results, so the restated line is not evidence of an edge, and the original is
+kept beside it. Nine earlier Mushtaq Ali bets, priced on years-old ratings, had already been
+removed on 20 November; with 8 won, 1 lost and £87.31 profit between them.
+
+**Pre-match.** Period 3 has placed no bets in its first 11 days: 8 of its 9 decisions claimed an
+edge above the 10% cap and the other had no XI. In the 6 capped fixtures that produced a result,
+the side the model preferred lost every time. In lopsided matches the model stays much closer to
+evens than the market does (South Africa v Bangladesh, three times: model 59–60%, market 83–86%).
+
+**In play.** Without the Mushtaq Ali, the blend's Brier score over 23 chases is 0.099 against the
+market's 0.102 (difference −0.0032, 95% interval −0.0072 to +0.0008). Over all 41 it is 0.1256
+against 0.1224 (+0.0032, −0.0023 to +0.0089). Neither gap is significant. The 29 November rating
+correction was checked as a cause of the losses by re-pricing 23 later chases with the previous
+code, and it made no measurable difference.
+
+ESPN's ball feed ran a median 35 seconds behind the exchange on the 22 events timed so far. The
+in-play book is reviewed at about 50 matches (does the blend beat the market live?) and again at
+about 400 bets (is the return positive at real prices?). Real stakes would need both, and a
 separate decision.
 
 ---
