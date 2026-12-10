@@ -38,6 +38,10 @@ MAX_RATING_AGE_DAYS = 365  # skip a match if either team has no rated match in t
 #                           ratings last updated in 2021-2023)
 SUMMARY_CHECK_S = 60.0     # ESPN scoreboard summary vs the play-by-play's chase target (DLS)
 FORMAT = "t20"
+# Betfair competitions the book still records but does not bet (user decision 2026-12-10). In the
+# Syed Mushtaq Ali Trophy the model was far less accurate than the market (Brier 0.223 v 0.149
+# over 18 matches).
+NO_BET_COMPETITIONS = ("mushtaq ali",)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS matches (
@@ -365,6 +369,8 @@ class InPlayBettor:
         mv = m.model_view
         over = mv["runs"] >= mv["target"] or mv["wickets"] >= 10 or mv["balls_remaining"] <= 0
         d = decide(self.coefs, mv["p_model"], bk, m.ms, bankroll, now, mv["balls_faced"], chase_over=over)
+        if d.action == "bet" and any(n in str(m.info.get("competition", "")).lower() for n in NO_BET_COMPETITIONS):
+            d.action, d.reason, d.stake = "skip", "competition not bet (recorded only)", 0.0
         placed = 0
         if d.action == "bet":
             team = chaser if d.side == "chase" else opp
